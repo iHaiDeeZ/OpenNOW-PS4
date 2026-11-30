@@ -44,6 +44,15 @@ inline SettingsError validateSettings(const StreamSettings& settings) noexcept {
  if(settings.mouse_sensitivity<10||settings.mouse_sensitivity>300)return SettingsError::mouse;
  return SettingsError::none;
 }
+#ifdef OPENNOW_PS4
+// What a PS4 plays: H.264 only. Hardware (Videodec2) up to 1920x1080 at 60 FPS; software (FFmpeg on the
+// Jaguar cores) keeps up with 1080p30-sized work, so 1080p30 and 720p60 but not 1080p60.
+constexpr long long ps4SoftwarePixelRate=1920LL*1080*30;
+inline bool ps4WithinLimits(const StreamSettings& s) noexcept {
+ if(s.hardware())return s.mode==VideoMode::h264Hardware&&s.width<=1920&&s.height<=1080&&s.fps<=60;
+ return static_cast<long long>(s.width)*s.height*s.fps<=ps4SoftwarePixelRate;
+}
+#endif
 inline StreamSettings settingsFor(StreamProfile profile) {
  switch(profile) {
  case StreamProfile::native_hdr120: return {3840,2160,120,100000,VideoMode::hevcMain10HdrHardware,QualityMode::original,NetworkPolicy::fixed};

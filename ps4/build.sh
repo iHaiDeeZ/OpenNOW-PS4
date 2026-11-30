@@ -28,6 +28,13 @@ cp "$ROOT/sce_sys/icon0.png" "$STAGE/sce_sys/"
 # What the app reads from /app0: the CA list curl and the WebSocket use, and the UI fonts.
 cp "$ROOT/assets/cacert.pem" "$STAGE/assets/"
 cp "$ROOT"/assets/fonts/*.ttf "$STAGE/assets/fonts/"
+# The notices that ship with them (fonts: SIL OFL; the rest as in THIRD_PARTY_NOTICES.md).
+if [ -d "$ROOT/assets/licenses" ]; then cp -r "$ROOT/assets/licenses" "$STAGE/assets/"; fi
+if [ -d "$ROOT/assets/fonts/licenses" ]; then cp -r "$ROOT/assets/fonts/licenses" "$STAGE/assets/fonts/"; fi
+# The app's own licence and the notices for what is linked into the eboot (mbedTLS, libsrtp,
+# usrsctp, libpeer, cJSON, OpenNOW-Switch), which the About page says ship with the app.
+cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/"
+mkdir -p "$STAGE/licenses" && cp "$ROOT"/licenses/*.txt "$STAGE/licenses/"
 # 0x800002: Cross confirms in system dialogs, and "supports NEO mode": a PS4 Pro runs the app at
 # its own clocks (CPU 2.13 GHz, not 1.6) without Boost Mode. The app never draws with the GPU, so the
 # kit's RADV caveat about the Pro GPU does not apply.

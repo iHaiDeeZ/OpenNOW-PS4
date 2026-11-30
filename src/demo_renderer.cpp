@@ -114,6 +114,20 @@ extern "C" void sceVideoOutSetBufferAttribute(Ps4VideoAttribute *attribute, std:
                                               std::uint32_t pitch_in_pixels);
 extern "C" int sceVideoOutRegisterBuffers(std::int32_t handle, std::int32_t start_index, void *const *addresses,
                                           std::int32_t count, const Ps4VideoAttribute *attribute);
+// OrbisVideoOutResolutionStatus: the mode the console drives the TV in. The app's frame is always
+// 1920x1080 SDR; the system scales it to this.
+struct Ps4ResolutionStatus
+{
+    std::uint32_t width, height, pane_width, pane_height;
+    std::uint64_t refresh_rate;
+    float screen_inches;
+    std::uint16_t flags, reserved0;
+    std::uint32_t reserved1[3];
+};
+static_assert(sizeof(Ps4ResolutionStatus) == 48);
+extern "C" int sceVideoOutGetResolutionStatus(std::int32_t handle, Ps4ResolutionStatus *status);
+// Settings > Display & audio > Video output (gpu::outputLabel). Kept if the query fails.
+char output_label[64] = "1920x1080 / SDR (app output)";
 #endif
 extern "C" void sceVideoOutSetBufferAttribute2(VideoAttribute *attribute,
                                                std::uint64_t pixel_format,
@@ -128,9 +142,17 @@ extern "C" int sceVideoOutRegisterBuffers2(std::int32_t handle, std::int32_t set
 
 struct NotificationRequest
 {
+#ifdef OPENNOW_PS4
+    // OrbisNotificationRequest (OpenOrbis, GoldHEN samples): the PS4 wants targetId (0x10) = -1 to show
+    // the notice; the text starts at 0x2D either way.
+    std::int32_t type, request_id, priority, message_id, target_id, user_id, reserved[5];
+    std::uint8_t use_icon_image_uri;
+#else
     std::uint8_t reserved[45];
+#endif
     char message[3075];
 };
+static_assert(sizeof(NotificationRequest) == 0xC30 && offsetof(NotificationRequest, message) == 0x2D);
 
 struct Glyph
 {
@@ -269,7 +291,11 @@ class LifetimeProbe final
     bool *destroyed_;
 };
 
+#ifdef OPENNOW_PS4
+NotificationRequest notification{.target_id = -1};
+#else
 NotificationRequest notification{};
+#endif
 
 void copy_message(std::span<char> destination, std::string_view source) noexcept
 {
@@ -1200,6 +1226,7 @@ void requestStop() noexcept {stopRequested.store(true);}
 namespace {std::atomic_bool perfLog{false};}
 // Settings > Storage > Performance log: frame times into ui-perf.log (off by default).
 void setPerfLog(bool enabled) noexcept {perfLog.store(enabled);}
+const char* outputLabel() noexcept {return output_label;}
 #endif
 
 #ifdef OPENNOW_HOST_PREVIEW
@@ -1361,6 +1388,18 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
     const int video = sceVideoOutOpen(0xff, 0, 0, nullptr);
     if (video < 0)
         halt("OpenNOW: sceVideoOutOpen failed");
+#ifdef OPENNOW_PS4
+    // Before the first draw(), which shows it. Refresh codes as on the PS5 (gpu_presenter.cpp), plus 89.91 Hz.
+    if (Ps4ResolutionStatus status{}; sceVideoOutGetResolutionStatus(video, &status) >= 0 && status.width && status.height)
+    {
+        const std::uint64_t rate = status.refresh_rate;
+        const unsigned hz = rate == 0xd ? 120u : rate == 0x23 ? 90u : rate == 3 ? 60u : rate == 2 ? 50u : rate == 1 ? 24u : 0u;
+        if (hz)
+            std::snprintf(output_label, sizeof(output_label), "%ux%u / %u HZ / SDR", status.width, status.height, hz);
+        else
+            std::snprintf(output_label, sizeof(output_label), "%ux%u / SDR", status.width, status.height);
+    }
+#endif
 
     const std::size_t pool_size = sceKernelGetDirectMemorySize();
     if (pool_size < memory_bytes)

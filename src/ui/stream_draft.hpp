@@ -31,9 +31,29 @@ inline StreamSettings stepController(StreamSettings s,ControllerRow row,int dire
     return s;
 }
 
+#ifdef OPENNOW_PS4
+// The PS4 plays H.264 up to 1920×1080 either way: 60 FPS in hardware, and in software as many frames as
+// the Jaguar decodes at that size (ps4SoftwarePixelRate: 30 at 1080p, 60 at 720p). Same limits as
+// gpu::settingsAvailable, so the steppers never reach a draft that can't be saved.
+inline int maxWidth(const StreamSettings&) noexcept {return 1920;}
+inline int maxHeight(const StreamSettings&) noexcept {return 1080;}
+inline int maxFps(const StreamSettings& s) noexcept {
+    if(s.hardware())return 60;
+    return static_cast<int>(std::clamp<long long>(ps4SoftwarePixelRate/(static_cast<long long>(std::max(s.width,2))*std::max(s.height,2)),30,60));
+}
+#else
 inline int maxWidth(const StreamSettings& s) noexcept {return s.hardware()?3840:1920;}
 inline int maxHeight(const StreamSettings& s) noexcept {return s.hardware()?2160:1080;}
 inline int maxFps(const StreamSettings& s) noexcept {return s.hardware()?120:60;}
+#endif
+// A size the draft can take at its current frame rate.
+inline bool sizeFits(const StreamSettings& s,int width,int height) noexcept {
+    if(width>maxWidth(s)||height>maxHeight(s))return false;
+#ifdef OPENNOW_PS4
+    if(!s.hardware()&&static_cast<long long>(width)*height*s.fps>ps4SoftwarePixelRate)return false;
+#endif
+    return true;
+}
 
 inline unsigned changedRows(const StreamSettings& a,const StreamSettings& b) noexcept {
     unsigned rows=0;
@@ -57,6 +77,9 @@ inline StreamSettings withHardware(StreamSettings s,bool hardware,const StreamCa
     if(!hardware) {
         s.mode=VideoMode::h264Software;
         s.width=std::min(s.width,1920)&~1;s.height=std::min(s.height,1080)&~1;s.fps=std::min(s.fps,60);
+#ifdef OPENNOW_PS4
+        s.fps=std::min(s.fps,maxFps(s));
+#endif
         return s;
     }
     if(caps.h264Hardware)s.mode=VideoMode::h264Hardware;
@@ -96,7 +119,7 @@ inline StreamSettings stepCommon(StreamSettings s,StreamRow row,int direction) n
     if(row==StreamRow::resolution) {
         const CommonSize* pick=nullptr;
         for(const auto& size:commonSizes) {
-            if(size.width>maxWidth(s)||size.height>maxHeight(s))continue;
+            if(!sizeFits(s,size.width,size.height))continue;
             const long area=long(size.width)*size.height, current=long(s.width)*s.height;
             if(direction>0?area>current&&!pick:area<current)pick=&size;
         }
@@ -155,8 +178,13 @@ inline void setEdit(NumberEdit& e,const StreamSettings& s) noexcept {
 
 inline const char* settingsProblem(const StreamSettings& s,bool available) noexcept {
     switch(validateSettings(s)) {
+#ifdef OPENNOW_PS4
+    case SettingsError::dimensions: return "Resolution must be even, 320\xC3\x97" "180 to 1920\xC3\x97" "1080";
+    case SettingsError::fps: return "Frame rate must be 30 to 60";
+#else
     case SettingsError::dimensions: return s.hardware()?"Resolution must be even, 320\xC3\x97" "180 to 3840\xC3\x97" "2160":"Software decoding allows even sizes up to 1920\xC3\x97" "1080";
     case SettingsError::fps: return s.hardware()?"Frame rate must be 30 to 120":"Software decoding allows 30 to 60 FPS";
+#endif
     case SettingsError::bitrate: return "Bitrate limit must be 4 to 100 Mb/s";
     case SettingsError::network: return "Hardware H.264 needs fixed-resolution streaming";
     case SettingsError::audio: return "Audio channels setting isn\xE2\x80\x99t valid";
@@ -165,6 +193,15 @@ inline const char* settingsProblem(const StreamSettings& s,bool available) noexc
     case SettingsError::mode: case SettingsError::quality: return "These settings aren\xE2\x80\x99t valid";
     case SettingsError::none: break;
     }
+#ifdef OPENNOW_PS4
+    // Valid, but beyond what the PS4 plays (ps4WithinLimits): say which limit.
+    if(available)return nullptr;
+    if(s.tenBit())return "HEVC isn\xE2\x80\x99t available on PS4";
+    if(s.width>1920||s.height>1080)return "Resolution must be even, 320\xC3\x97" "180 to 1920\xC3\x97" "1080";
+    if(s.hardware())return "Hardware decoding allows 30 to 60 FPS";
+    return "Software decoding keeps up with 1080p at 30 FPS or 720p at 60 FPS";
+#else
     return available?nullptr:"Not qualified for this PS4 and output";
+#endif
 }
 }

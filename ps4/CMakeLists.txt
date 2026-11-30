@@ -39,9 +39,10 @@ target_compile_definitions(opennow_peer PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1 DISA
 target_include_directories(opennow_peer PRIVATE ${OPENNOW_DEPS}/include ${OPENNOW_ROOT}/vendor/libpeer/src
                            ${OPENNOW_ROOT}/src/vendor)
 
-set(OPENNOW_VERSION "00.14" CACHE STRING "App version")
+set(OPENNOW_VERSION "00.15" CACHE STRING "App version")
 add_executable(opennow ${OPENNOW_SOURCES})
-target_compile_definitions(opennow PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1)
+# OPENNOW_PS4_VERSION: the About page and the media log show the package's version (src/version.hpp).
+target_compile_definitions(opennow PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1 "OPENNOW_PS4_VERSION=\"${OPENNOW_VERSION}\"")
 target_include_directories(opennow PRIVATE ${OPENNOW_DEPS}/include ${OPENNOW_ROOT}/vendor/libpeer/src
                            ${OPENNOW_ROOT}/src ${PS4_SYSROOT}/include)
 target_compile_options(opennow PRIVATE -O2 -ffunction-sections -fdata-sections

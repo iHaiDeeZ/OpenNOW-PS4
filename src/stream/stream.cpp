@@ -251,7 +251,13 @@ for(unsigned i=0;i<64;++i)if(!peer_connection_loop(pc_)||failed_)break;
    char qosNote[120];std::snprintf(qosNote,sizeof(qosNote),"NVST QoS open=%d queued=%u newestTimestamp=%u",peer_connection_datachannel_is_open(pc_,6),qos_.queuedCount(),stats.latest_rtp_timestamp);opennow_media_note(qosNote);
    std::snprintf(qosNote,sizeof(qosNote),"CAPTURE bytes=%zu complete=%d",capture_.bytes(),capture_.done());if(capture_.bytes())opennow_media_note(qosNote);
    char diagnostic[384];std::snprintf(diagnostic,sizeof(diagnostic),"RTP total=%u decryptFail=%u unmatched=%u videoRouted=%u h264=%u decoded=%u error=%d",stats.transport_rtp,stats.decrypt_failures,stats.unmatched,stats.video_routed,stats.packets_received,media_.frames.load(),media_.decodeError.load());opennow_media_note(diagnostic);
-   std::snprintf(diagnostic,sizeof(diagnostic),"PRESENTER frames=%u hardware=%d hdr=%d",media_.presented.load(),settings_.hardware(),media_.actualHdr.load());opennow_media_note(diagnostic);
+#ifdef OPENNOW_PS4
+   // What decodes now: Videodec2 may not have opened, or may have fallen back to FFmpeg mid-stream.
+   const int presenterHardware=media_.ps4Hardware();
+#else
+   const int presenterHardware=settings_.hardware();
+#endif
+   std::snprintf(diagnostic,sizeof(diagnostic),"PRESENTER frames=%u hardware=%d hdr=%d",media_.presented.load(),presenterHardware,media_.actualHdr.load());opennow_media_note(diagnostic);
    std::snprintf(diagnostic,sizeof(diagnostic),"VIDEO quality actual=%dx%d bytes=%u idr=%u / AU lost=%u gaps=%u late=%u skips=%u nack=%u / QUEUE lost=%u corrupt=%u resets=%u",
     media_.decodedWidth.load(),media_.decodedHeight.load(),media_.videoBytes.load(),media_.idrFrames.load(),
     stats.access_units_dropped,stats.sequence_gaps,stats.late_packets_dropped,stats.forced_sequence_skips,stats.nack_requests,

@@ -355,10 +355,9 @@ bool initialize() noexcept{return false;}bool available() noexcept{return false;
 void shutdown() noexcept{}
 std::optional<video::NativeMode> allocationFor(const StreamSettings&) noexcept{return {};}
 #ifdef OPENNOW_PS4
+// Hardware H.264 up to 1080p60; software only up to 1080p30-sized work (stream_settings.hpp).
 bool settingsAvailable(const StreamSettings& settings) noexcept{
- if(validateSettings(settings)!=SettingsError::none)return false;
- if(!settings.hardware())return true;
- return settings.mode==VideoMode::h264Hardware&&settings.width<=1920&&settings.height<=1080&&settings.fps<=60;
+ return validateSettings(settings)==SettingsError::none&&ps4WithinLimits(settings);
 }
 #else
 bool settingsAvailable(const StreamSettings& settings) noexcept{return validateSettings(settings)==SettingsError::none&&!settings.hardware();}
@@ -370,6 +369,11 @@ bool drawVideo(const video::NativeSurface&,const video::NativeMode&) noexcept{re
 void drawInterface(const std::uint32_t*) noexcept{}bool swap() noexcept{return false;}
 void setOverlay(bool,bool) noexcept{}bool overlayPending() noexcept{return false;}bool hasRetainedVideo() noexcept{return false;}
 void invalidateVideo() noexcept{}bool present(const std::uint32_t*) noexcept{return false;}
+#ifdef OPENNOW_PS4
+// The mode VideoOut reported at startup (demo_renderer.cpp); the app's own frame is always 1080p SDR.
+const char* outputLabel() noexcept{return ps5::demo::outputLabel();}
+#else
 const char* outputLabel() noexcept{return "1080P SDR";}
+#endif
 }
 #endif

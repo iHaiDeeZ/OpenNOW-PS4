@@ -154,11 +154,47 @@ float storeChip(Canvas& c, float x, float cy, const char* store, float markSize=
 }
 
 enum class Glyph { none, cross, circle, square, triangle, dpad, options, touchpad, stick, l1, r1, l2, r2, r3 };
+#ifdef OPENNOW_PS4
+// Consoles set to confirm with Circle (Japan/Asia): main.cpp swaps the two buttons for the menus, so
+// every Cross/Circle hint and button name trades places with it.
+bool circleConfirm=false;
+const char* confirmName() {return circleConfirm?"Circle":"Cross";}
+// "Press CROSS to sign in" and the like, from the login worker.
+void swapButtonWords(char* text, std::size_t size) {
+    if(!circleConfirm||!size)return;
+    char out[640];std::size_t n=0;
+    for(const char* p=text;*p&&n+1<sizeof(out);) {
+        const bool cross=!std::strncmp(p,"CROSS",5), circle=!std::strncmp(p,"CIRCLE",6);
+        const char* word=cross?"CIRCLE":circle?"CROSS":nullptr;
+        if(word&&n+std::strlen(word)<sizeof(out)){std::memcpy(out+n,word,std::strlen(word));n+=std::strlen(word);p+=cross?5:6;}
+        else out[n++]=*p++;
+    }
+    out[n]=0;std::snprintf(text,size,"%s",out);
+}
+// DualShock 4: Options is a small rounded key labelled OPTIONS, not the DualSense's three lines.
+float optionsKeyWidth(float size) {return textWidth(Face::black,std::round(size*0.36f),"OPTIONS",0.04f)+size*0.46f;}
+#endif
 bool badge(Glyph g) {return g==Glyph::l1||g==Glyph::r1||g==Glyph::l2||g==Glyph::r2||g==Glyph::r3;}
-float glyphWidth(Glyph g, float size=30) {return g==Glyph::none?0:g==Glyph::touchpad?size*1.45f:badge(g)?size*1.35f:size;}
+float glyphWidth(Glyph g, float size=30) {
+#ifdef OPENNOW_PS4
+    if(g==Glyph::options)return optionsKeyWidth(size);
+#endif
+    return g==Glyph::none?0:g==Glyph::touchpad?size*1.45f:badge(g)?size*1.35f:size;
+}
 float glyph(Canvas& c, Glyph g, float x, float cy, float size=30, Color fill=face, Color ink=faceText) {
+#ifdef OPENNOW_PS4
+    if(circleConfirm&&(g==Glyph::cross||g==Glyph::circle))g=g==Glyph::cross?Glyph::circle:Glyph::cross;
+#endif
     const float w=glyphWidth(g,size), cx=x+w/2, s=size, t=std::max(2.0f,s*0.085f);
     if(g==Glyph::none)return 0;
+#ifdef OPENNOW_PS4
+    if(g==Glyph::options) {
+        const float h=s*0.66f;
+        c.roundRect(x,cy-h/2,w,h,h/2,fill);
+        labelCenter(c,Face::black,std::round(s*0.36f),cx,cy,"OPTIONS",ink,0.04f);
+        return w;
+    }
+#endif
     if(badge(g)) {
         const float h=s*0.82f;
         c.roundRect(x,cy-h/2,w,h,std::min(7.0f,h/2),fill);
@@ -977,6 +1013,9 @@ void streamPane(Canvas& c, const Model& m) {
     const char* problem=settingsProblem(d,m.draftAvailable);
     const bool anyHardware=m.caps.h264Hardware||m.caps.hevcSdr||m.caps.hevcHdr;
     char text[96],name[48];
+#ifdef OPENNOW_PS4
+    char help[128];
+#endif
     for(unsigned i=0;i<static_cast<unsigned>(StreamRow::count);++i) {
         const auto row=static_cast<StreamRow>(i);
         const float h=80, y=rowsTop+i*(h+4), cy=y+h/2, rx=rowsX+rowsW-22;
@@ -1012,7 +1051,13 @@ void streamPane(Canvas& c, const Model& m) {
         }
         case StreamRow::resolution:
             head="Resolution";
+#ifdef OPENNOW_PS4
+            if(d.hardware())std::snprintf(help,sizeof(help),"Even sizes up to 1920\xC3\x97" "1080 \xC2\xB7 %s types an exact size",confirmName());
+            else std::snprintf(help,sizeof(help),"Software: 1920\xC3\x97" "1080 at 30 FPS, 1280\xC3\x97" "720 at 60 \xC2\xB7 %s types an exact size",confirmName());
+            sub=help;
+#else
             sub=d.hardware()?"Even sizes, 320\xC3\x97" "180 to 3840\xC3\x97" "2160 \xC2\xB7 Cross types an exact size":"Software: up to 1920\xC3\x97" "1080 \xC2\xB7 Cross types an exact size";
+#endif
             if(!d.hardware())subColor=yellow;
             if(validateSettings(d)==SettingsError::dimensions){sub=problem;subColor=coral;}
             std::snprintf(text,sizeof(text),"%d \xC3\x97 %d",d.width,d.height);
@@ -1020,7 +1065,12 @@ void streamPane(Canvas& c, const Model& m) {
             break;
         case StreamRow::fps:
             head="Frame rate";
+#ifdef OPENNOW_PS4
+            if(d.hardware())sub="Any whole number, 30 to 60";
+            else {std::snprintf(help,sizeof(help),"Software: up to %d FPS at %d\xC3\x97%d",maxFps(d),d.width,d.height);sub=help;}
+#else
             sub=d.hardware()?"Any whole number, 30 to 120":"Software: 30 to 60";
+#endif
             if(!d.hardware())subColor=yellow;
             if(validateSettings(d)==SettingsError::fps){sub=problem;subColor=coral;}
             std::snprintf(text,sizeof(text),"%d FPS",d.fps);
@@ -1058,11 +1108,17 @@ void displayPane(Canvas& c, const Model& m) {
         infoValue(c,rowsX+rowsW-22,y+h/2,value,face,600);
         y+=h+4;
     };
+#ifdef OPENNOW_PS4
+    // No startup test streams on PS4: the output is what VideoOut reported, the decoder is Videodec2.
+    info("Video output","Reported by the PS4 at startup \xC2\xB7 OpenNOW draws 1920\xC3\x97" "1080 SDR",outputLabel(m));
+    info("Hardware video","PS4 video decoder \xC2\xB7 Settings > Streaming > Decoding",m.caps.h264Hardware?"H.264 up to 1080p60":"Software decoding only");
+#else
     info("Video output","VideoOut mode chosen at startup",outputLabel(m));
     char codecs[96]{};
     for(const auto& [on,text]:{std::pair{m.caps.hevcHdr,"HEVC Main10 HDR"},std::pair{m.caps.hevcSdr,"HEVC Main10"},std::pair{m.caps.h264Hardware,"H.264"}})
         if(on)std::snprintf(codecs+std::strlen(codecs),sizeof(codecs)-std::strlen(codecs),"%s%s",*codecs?" \xC2\xB7 ":"",text);
     info("Hardware video","Modes that passed the startup test streams",*codecs?codecs:"Software decoding only");
+#endif
     info("Audio channels","Surround is turned off for now","Stereo");
     const auto& a=m.audio;
     const float h=150;
@@ -1282,7 +1338,8 @@ void controllerPane(Canvas& c, const Model& m) {
     const bool focused=m.settingsContent&&m.settingsRow==shortcutRow;
     rowFrame(c,m,rowsX,y,rowsW,h,focused);
     const char* help=m.shortcutRecording==1?"Release every button\xE2\x80\xA6":m.shortcutRecording==2?"Now hold the new buttons together, then let go of all of them.":
-        *m.shortcutNote?m.shortcutNote:"Hold these together during a game to end the session. CROSS records new buttons, TRIANGLE restores the default.";
+        *m.shortcutNote?m.shortcutNote:circleConfirm?"Hold these together during a game to end the session. CIRCLE records new buttons, TRIANGLE restores the default.":
+        "Hold these together during a game to end the session. CROSS records new buttons, TRIANGLE restores the default.";
     rowText(c,rowsX,y,h,"End session shortcut",help,m.shortcutRecording?coral:muted,false,face,760);
     constexpr std::pair<unsigned,const char*> names[]={{0x0400,"L1"},{0x0100,"L2"},{0x0002,"L3"},{0x0800,"R1"},{0x0200,"R2"},{0x0004,"R3"},
         {0x4000,"Cross"},{0x2000,"Circle"},{0x8000,"Square"},{0x1000,"Triangle"},{0x0010,"Up"},{0x0040,"Down"},{0x0080,"Left"},{0x0020,"Right"},
@@ -1411,13 +1468,27 @@ void numberEditor(Canvas& c, const Model& m) {
         label(c,Face::black,48,gx,cellsY+58,"\xC3\x97",muted);
         group(gx+56,"Height",4,4);
     } else group(gx,e.row==StreamRow::fps?"Frames per second":"Megabits per second",0,3);
+#ifdef OPENNOW_PS4
+    // Done takes only what this PS4 plays (main.cpp editField), so a PS4 limit is a problem to fix.
+    const char* problem=settingsProblem(candidate,m.editAvailable);
+#else
     const char* problem=settingsProblem(candidate,true);
+#endif
     const float sy=y+392;
     if(problem){dot(c,x+56,sy,coral);label(c,Face::black,20,x+72,sy,problem,coral);}
     else if(!m.editAvailable){dot(c,x+56,sy,yellow);label(c,Face::black,20,x+72,sy,"Not qualified for this PS4 and output \xC2\xB7 Save stays off",yellow);}
     else {dot(c,x+56,sy,mint);label(c,Face::black,20,x+72,sy,"Valid",mint);}
+#ifdef OPENNOW_PS4
+    char range[96];
+    if(resolution)std::snprintf(range,sizeof(range),"%s",candidate.hardware()?"Width 320 to 1920, height 180 to 1080, both even.":
+        "Even sizes. Software: 1920\xC3\x97" "1080 at 30 FPS, 1280\xC3\x97" "720 at 60 FPS.");
+    else if(e.row==StreamRow::fps&&candidate.hardware())std::snprintf(range,sizeof(range),"Any whole number from 30 to 60.");
+    else if(e.row==StreamRow::fps)std::snprintf(range,sizeof(range),"Software decoding: 30 to %d at %d\xC3\x97%d.",maxFps(candidate),candidate.width,candidate.height);
+    else std::snprintf(range,sizeof(range),"Any whole number from 4 to 100.");
+#else
     const char* range=resolution?(candidate.hardware()?"Width 320 to 3840, height 180 to 2160, both even.":"Software decoding: width 320 to 1920, height 180 to 1080, both even."):
         e.row==StreamRow::fps?(candidate.hardware()?"Any whole number from 30 to 120.":"Software decoding: 30 to 60."):"Any whole number from 4 to 100.";
+#endif
     label(c,Face::semibold,17,x+72,sy+32,range,muted);
     rule(c,x+48,y+472,w-96);
     eyebrow(c,x+48,y+510,resolution?"Common sizes":"Common values",muted,13);
@@ -1431,7 +1502,7 @@ void numberEditor(Canvas& c, const Model& m) {
         label(c,Face::mono,16,cx+18,y+558,t,face);
         cx+=cw+10;
     };
-    if(resolution){for(const auto& size:commonSizes)if(size.width<=maxWidth(candidate)&&size.height<=maxHeight(candidate)){std::snprintf(chip,sizeof(chip),"%d \xC3\x97 %d",size.width,size.height);drawChip(chip);}}
+    if(resolution){for(const auto& size:commonSizes)if(sizeFits(candidate,size.width,size.height)){std::snprintf(chip,sizeof(chip),"%d \xC3\x97 %d",size.width,size.height);drawChip(chip);}}
     else if(e.row==StreamRow::fps){for(int v:commonFps)if(v<=maxFps(candidate)){std::snprintf(chip,sizeof(chip),"%d",v);drawChip(chip);}}
     else for(int v:commonBitrates){std::snprintf(chip,sizeof(chip),"%d Mb/s",v);drawChip(chip);}
     const Hint l[]={{Glyph::dpad,"Pick digit / change"},{Glyph::l1,resolution?"Common sizes":"Common values",Glyph::r1,nullptr,face,"/"}};
@@ -1565,6 +1636,9 @@ void signIn(Canvas& c, const Model& m) {
         std::snprintf(text,sizeof(text),"Or visit %.*s on any device and enter this code. Your login stays saved on this PS4.",static_cast<int>(url.size()),url.data());
     } else if(requesting||failed||(v.state==State::cancelled&&*v.message))std::snprintf(text,sizeof(text),"%s",v.message);
     else std::snprintf(text,sizeof(text),"OpenNOW connects to your GeForce NOW account without storing your NVIDIA password. Sign in from your phone, then come straight back to the controller.");
+#ifdef OPENNOW_PS4
+    swapButtonWords(text,sizeof(text));
+#endif
     y+=drawWrapped(c,Face::semibold,22,120,y,37,text,800,3,failed?coral:muted)*37.0f;
     if(waiting) {
         string_view code(v.code);
@@ -1666,6 +1740,14 @@ void statusPill(Canvas& c, float rightX, float cy, const char* text, Color tone)
     dot(c,x+22+4.5f,cy,tone);
     label(c,Face::mono,15,x+22+9+10,cy,text,tone,0.12f);
 }
+// A short notice over or beside the stream (the hardware decoder fell back); left edge x, top y.
+void notePill(Canvas& c, float x, float y, const char* text) {
+    const float w=22+9+10+textWidth(Face::bold,16,text)+22;
+    c.roundRect(x,y,w,44,22,shell);
+    c.roundRectStroke(x,y,w,44,22,1.2f,yellow,140);
+    dot(c,x+22+4.5f,y+22,yellow);
+    label(c,Face::bold,16,x+22+9+10,y+22,text,face);
+}
 void stageLine(Canvas& c, const Model& m, float cy, int number, const char* text, const char* sub, int state, Color tone) {
     const float cx=140;
     if(state==2){c.disc(cx,cy,20,mint);c.line(cx-8,cy,cx-2.5f,cy+6,3,faceText);c.line(cx-2.5f,cy+6,cx+8,cy-6,3,faceText);}
@@ -1708,6 +1790,7 @@ void progress(Canvas& c, const Model& m) {
             *m.network->server?m.network->server:*m.network->endpoint?m.network->endpoint:"Waiting for NVIDIA");
         fitted(c,Face::mono,16,120,485,server,1000,muted);
     }
+    if(m.streaming&&m.streamNote&&*m.streamNote)notePill(c,120,515,m.streamNote);
     const int active=connecting?3:queue?1:queued?2:0;
     const float rail=follow(m,motionKey(railAnim),static_cast<float>(active),12,0.002f);
     for(int i=0;i<3;++i) {
@@ -1746,28 +1829,34 @@ void failure(Canvas& c, const Model& m) {
     stageBackground(c,m,game);
     pageLayer(c,m);
     if(game)gameHeader(c,*game);
+    // The session runs fine; this PS4 can't decode its profile (main.cpp: HEVC, HDR, 4K...). Not ended.
+    const bool unplayable=s==Screen::cleanupFailed&&m.sessionUnplayable;
     statusPill(c,1800,93,s==Screen::streamEnded?"STREAM ENDED":s==Screen::cleanupFailed?"SESSION RUNNING":"NOT STARTED",coral);
-    eyebrow(c,120,223,s==Screen::streamEnded?"Stream ended":s==Screen::cleanupFailed?"Session still running":"Couldn\xE2\x80\x99t start",coral,16);
-    const char* head=s==Screen::streamEnded?"The connection to your game dropped":s==Screen::cleanupFailed?"We couldn\xE2\x80\x99t end the cloud session":"The game didn\xE2\x80\x99t start";
+    eyebrow(c,120,223,s==Screen::streamEnded?"Stream ended":unplayable?"Can\xE2\x80\x99t play on this PS4":s==Screen::cleanupFailed?"Session still running":"Couldn\xE2\x80\x99t start",coral,16);
+    const char* head=s==Screen::streamEnded?"The connection to your game dropped":unplayable?"This cloud session can\xE2\x80\x99t play here":
+        s==Screen::cleanupFailed?"We couldn\xE2\x80\x99t end the cloud session":"The game didn\xE2\x80\x99t start";
     const char* text=s==Screen::streamEnded?"OpenNOW stopped the cloud session, so nothing keeps running on your account. You can try again right away.":
-        s==Screen::cleanupFailed?"It may still be running on your account. End it before starting another game.":
+        unplayable?cv.message:s==Screen::cleanupFailed?"It may still be running on your account. End it before starting another game.":
         "The cloud session could not be started or confirmed. You can try again or go back.";
     const unsigned lines=drawWrapped(c,Face::black,72,120,250,80,head,1200,2,face);
     float y=250+lines*80.0f+16;
-    y+=drawWrapped(c,Face::semibold,22,120,y,33,text,900,2,muted)*33.0f+32;
+    y+=drawWrapped(c,Face::semibold,22,120,y,33,text,900,unplayable?3:2,muted)*33.0f+32;
     char second[256]{};
     if(game) {
         char name[48];
         std::snprintf(second,sizeof(second),"%s \xC2\xB7 %s \xC2\xB7 %s",cv.current.title,storeName(cv.current.store),settingsName(m.launch,name,sizeof(name)).data());
     }
+    char profile[128]{};
+    if(unplayable)std::snprintf(profile,sizeof(profile),"Session profile \xC2\xB7 %s \xC2\xB7 %d\xC3\x97%d \xC2\xB7 %d FPS",codecLabel(m.launch),m.launch.width,m.launch.height,m.launch.fps);
     const float ch=*second?104:72;
     panel(c,120,y,980,ch,26,true);
     c.roundRect(120+18,y+18,4,ch-36,2,coral);
-    fitted(c,Face::mono,17,148,y+36,*cv.message?cv.message:"No details reported",930,face);
+    fitted(c,Face::mono,17,148,y+36,unplayable?profile:*cv.message?cv.message:"No details reported",930,face);
     if(*second)fitted(c,Face::semibold,16,148,y+70,second,930,muted);
     y+=ch+40;
     if(s==Screen::cleanupFailed) {
-        const Hint end{Glyph::options,"End session",Glyph::touchpad,"Hold"};
+        // Dark label: the button itself is white.
+        const Hint end{Glyph::options,"End session",Glyph::touchpad,"Hold",faceText};
         const float w=hintWidth(end)+48;
         c.roundRect(120,y,w,72,26,face);
         focusRing(c,m,0,120,y,w,72,26);
@@ -1778,7 +1867,8 @@ void failure(Canvas& c, const Model& m) {
         focusRing(c,m,0,120,y,pw,72,26);
         actionButton(c,s==Screen::streamEnded?Button{Glyph::square,"Back to games"}:Button{Glyph::circle,"Back"},120+pw+14,y);
     }
-    const Hint left[]={s==Screen::launchFailed?Hint{Glyph::circle,"Back"}:closeAppHint};
+    // Closing the app stops the session it holds (main.cpp, command 10): say so where keeping it matters.
+    const Hint left[]={s==Screen::launchFailed?Hint{Glyph::circle,"Back"}:unplayable?Hint{Glyph::circle,"Close app & end session"}:closeAppHint};
     hintRow(c,left,1,120);
     if(s==Screen::cleanupFailed) {
         const Hint end{Glyph::options,"End session",Glyph::touchpad,"Hold"};
@@ -1870,6 +1960,7 @@ void renderOverlay(Canvas& c, const Overlay& o) noexcept {
         char text[192];std::snprintf(text,sizeof(text),"Server: %s",o.server);
         fitted(c,Face::mono,15,x+22,y+h+34,text,636,muted);
     }
+    if(o.note&&*o.note)notePill(c,o.server&&*o.server?x+680+12:x,y+h+12,o.note);
     if(!k.open)return;
     const float ph=500, py=1080-40-ph;
     c.roundRect(x,py,w,ph,36,shell);
@@ -1882,6 +1973,16 @@ void renderOverlay(Canvas& c, const Overlay& o) noexcept {
     const Hint l[]={{Glyph::cross,"Press key"},{Glyph::square,"Backspace"},{Glyph::triangle,"Space"},{Glyph::l1,"Shift"},{Glyph::circle,o.launcher?"Back to mouse":"Close"}};
     hintRow(c,l,5,x+32,py+ph-36);
 }
+
+void renderStreamNote(Canvas& c, const char* text) noexcept {
+    if(!text||!*text)return;
+    loadFonts();
+    c.resetClip();layer(c,1,0,0);
+    notePill(c,64,40,text);
+}
+#ifdef OPENNOW_PS4
+void setCircleConfirm(bool circle) noexcept {circleConfirm=circle;}
+#endif
 
 Screen screenFor(const Inputs& in) noexcept {
     if(in.streaming)return Screen::connecting;

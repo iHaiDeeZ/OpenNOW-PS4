@@ -38,6 +38,7 @@ int sceUserServiceGetInitialUser(int*);
 int sceNetInit();
 #ifdef OPENNOW_PS4
 int sceSysmoduleLoadModuleInternal(unsigned id);
+int sceSystemServiceParamGetInt(int id,int* value);
 #endif
 int sceKernelUsleep(unsigned);
 unsigned long long sceKernelGetProcessTime();
@@ -78,6 +79,12 @@ bool publishedStream=false;
 bool publishedInputReady=false;
 bool publishedSession=false;
 bool publishedStreamFailure=false;
+#ifdef OPENNOW_PS4
+bool publishedUnplayable=false;   // the held session's profile is beyond this PS4 (failure screen)
+// Japan/Asia: Circle confirms. The menus swap Cross and Circle; the game gets the real buttons.
+bool circleConfirms=false;
+bool workerStarted=false;         // false: nothing takes commands (no network module, or no thread)
+#endif
 opennow::RumbleNotice publishedRumble{};
 std::uint64_t publishedStreamGeneration=0;
 opennow::StreamSettings publishedDefaults{};
@@ -189,6 +196,21 @@ int takeCommand(Request& payload) noexcept {
 bool acceptSettings(const opennow::StreamSettings& settings) noexcept {
     return opennow::validateSettings(settings)==opennow::SettingsError::none&&opennow::gpu::settingsAvailable(settings);
 }
+#ifdef OPENNOW_PS4
+// What this PS4 decodes at all. A resumed session keeps the profile it was started with, so software
+// H.264 above the menus' CPU budget still plays (it may drop frames); HEVC, HDR, more than 1920x1080
+// or more than 60 FPS don't.
+bool playable(const opennow::StreamSettings& s) noexcept {
+    return acceptSettings(s)||(opennow::validateSettings(s)==opennow::SettingsError::none&&!s.hardware());
+}
+void unplayableMessage(const opennow::StreamSettings& s,char* out,std::size_t size) noexcept {
+    char dimensions[32]{},rate[16]{};
+    if(s.width>1920||s.height>1080)std::snprintf(dimensions,sizeof(dimensions)," \xC2\xB7 %d\xC3\x97%d",s.width,s.height);
+    if(s.fps>60)std::snprintf(rate,sizeof(rate)," \xC2\xB7 %d FPS",s.fps);
+    std::snprintf(out,size,"This cloud session uses %s%s%s, which this PS4 can\xE2\x80\x99t play. End it with Options + touchpad, or continue it on the device that started it.",
+        s.hdr()?"HEVC HDR":s.tenBit()?"HEVC":"H.264",dimensions,rate);
+}
+#endif
 opennow::ui::StreamCaps streamCaps() noexcept {
     using opennow::VideoMode;
     const auto mode=[](VideoMode m){return opennow::gpu::settingsAvailable(opennow::ui::modeProbe(m));};
@@ -411,6 +433,9 @@ void* worker(void*) {
     };
     bool forwardPending=launchArgs.status==opennow::forwarder::LaunchArgsStatus::valid;
     char streamFailure[192]{};
+#ifdef OPENNOW_PS4
+    bool unplayable=false;   // streamFailure is the refusal of a session this PS4 can't decode
+#endif
     bool signOutCleanupFailed=false;
     opennow::ui::StreamStore store;
     pthread_mutex_lock(&viewMutex);const bool artworkStart=artworkWanted;pthread_mutex_unlock(&viewMutex);
@@ -477,7 +502,12 @@ void* worker(void*) {
             stream.stop();
 #endif
             streamAttempted=false;
-            if(cloud.stop(login.cloudToken(),id)){opennow::sessionFile::remove(OPENNOW_SESSION_PATH);retainedProfile={};profileSaveFailed=false;}
+            if(cloud.stop(login.cloudToken(),id)){opennow::sessionFile::remove(OPENNOW_SESSION_PATH);retainedProfile={};profileSaveFailed=false;
+#ifdef OPENNOW_PS4
+                // Ended on purpose: back to the games, not to "the connection dropped".
+                if(unplayable){streamFailure[0]=0;unplayable=false;}
+#endif
+            }
         }
         if (action==1) {
             signOutCleanupFailed=false;
@@ -587,13 +617,22 @@ void* worker(void*) {
             if(!profileSaveFailed&&!retainProfile()) {
                 profileSaveFailed=true;streamAttempted=true;
                 std::snprintf(streamFailure,sizeof(streamFailure),"Could not save the session resume profile");
+#ifdef OPENNOW_PS4
+                unplayable=false;
+#endif
             }
 #ifndef OPENNOW_HOST_PREVIEW
             if(cloud.view().state==CloudState::ready&&!streamAttempted) {
                 launchSettings=cloud.session().settings;
                 pthread_mutex_lock(&viewMutex);publishedLaunch=launchSettings;pthread_mutex_unlock(&viewMutex);
                 streamAttempted=true;
+#ifdef OPENNOW_PS4
+                // A session resumed from another device keeps its profile (HEVC, HDR, 4K...). Say so and
+                // leave it running: Options + touchpad ends it, or the other device continues it.
+                if(!playable(launchSettings)){unplayableMessage(launchSettings,streamFailure,sizeof(streamFailure));unplayable=true;}
+#else
                 if(!acceptSettings(launchSettings))std::snprintf(streamFailure,sizeof(streamFailure),"The accepted session profile is not qualified for this PS4");
+#endif
                 else {++streamGeneration;inputQueue.clear();stream.start(cloud.session(),id);}
             }
 #endif
@@ -605,6 +644,9 @@ void* worker(void*) {
         }
         if(stream.failed()) {
             std::snprintf(streamFailure,sizeof(streamFailure),"%s",stream.status());
+#ifdef OPENNOW_PS4
+            unplayable=false;
+#endif
             const auto termination=stream.serverTermination();
             stream.stop();
             if(termination.present&&termination.resumable==false) {
@@ -631,7 +673,14 @@ void* worker(void*) {
         if(*streamFailure) {
             if(publishedSession){publishedCloud.state=CloudState::failed;std::snprintf(publishedCloud.message,sizeof(publishedCloud.message),"%.125s | Session retained. Stop or relaunch to resume",streamFailure);}
             else std::snprintf(publishedCloud.message,sizeof(publishedCloud.message),"%s",streamFailure);
+#ifdef OPENNOW_PS4
+            // The refusal says what to do; relaunching would only refuse again.
+            if(publishedSession&&unplayable)std::snprintf(publishedCloud.message,sizeof(publishedCloud.message),"%s",streamFailure);
+#endif
         }
+#ifdef OPENNOW_PS4
+        publishedUnplayable=publishedSession&&*streamFailure&&unplayable;
+#endif
 #ifndef OPENNOW_HOST_PREVIEW
         publishedStream=stream.active();
         publishedInputReady=stream.inputReady();
@@ -747,7 +796,12 @@ void editField(unsigned pressed) noexcept {
         opennow::ui::setEdit(e,opennow::ui::stepCommon(opennow::ui::applyEdit(e,draft),e.row,(pressed&PS5_PAD_BUTTON_R1)?1:-1));
     if(pressed&PS5_PAD_BUTTON_CROSS) {
         const auto candidate=opennow::ui::applyEdit(e,draft);
+#ifdef OPENNOW_PS4
+        // Only values this PS4 plays: a draft that can't be saved isn't worth typing in.
+        if(acceptSettings(candidate)){if(!(candidate==draft))adjusted=0;draft=candidate;e={};}
+#else
         if(opennow::validateSettings(candidate)==opennow::SettingsError::none){if(!(candidate==draft))adjusted=0;draft=candidate;e={};}
+#endif
     }
     if(pressed&PS5_PAD_BUTTON_CIRCLE)e={};
 }
@@ -798,6 +852,12 @@ bool draw(ps5::demo::Canvas& c) noexcept {
         }
         pressed=0;endCombo=false;shortcutEdge=false;
     }
+    // Circle-confirm consoles: Cross and Circle trade places in the menus only. `pressed` drives the
+    // menus; the game gets data.buttons, the end shortcut and its recording the raw states above.
+    if(circleConfirms) {
+        constexpr unsigned pair=PS5_PAD_BUTTON_CROSS|PS5_PAD_BUTTON_CIRCLE;
+        if((pressed&pair)==PS5_PAD_BUTTON_CROSS||(pressed&pair)==PS5_PAD_BUTTON_CIRCLE)pressed^=pair;
+    }
 #else
     if (pad>=0 && scePadReadState(pad,&data)==0 && data.connected) {
         endCombo=(data.buttons&PS5_PAD_BUTTON_OPTIONS)&&(data.buttons&~lastButtons&PS5_PAD_BUTTON_TOUCH_PAD);
@@ -823,6 +883,9 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     network=publishedNetwork;
     cancelledRegion=supersededRegion;
     rumbleNotice=publishedRumble;rumbleSession=publishedStreamGeneration;
+#ifdef OPENNOW_PS4
+    const bool unplayable=publishedUnplayable;
+#endif
     pthread_mutex_unlock(&viewMutex);
     if(v.state!=State::authenticated||streaming||sessionOwned)regionPending=false;
     if(regionPending&&(network.selectionRequest==regionSequence||cancelledRegion==regionSequence))regionPending=false;
@@ -968,6 +1031,9 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     }
     if(!streaming&&(pressed&PS5_PAD_BUTTON_CIRCLE)&&activeHttp) {
         activeHttp->cancelled.store(true);submit(10,{});pressed=0;
+#ifdef OPENNOW_PS4
+        if(!workerStarted)ps5::demo::requestStop();   // no worker to take command 10
+#endif
     } else if (v.state==State::authenticated&&(streaming||sessionOwned||cv.state==CloudState::starting||cv.state==CloudState::queued||
         cv.state==CloudState::ready||cv.state==CloudState::failed)&&(endCombo
 #ifdef OPENNOW_PS4
@@ -1093,7 +1159,21 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     const bool overlayChanged=overlay&&(input||!previousOverlay||previousOverlayReady!=inputReady);
     [[maybe_unused]] const bool overlayClosed=previousOverlay&&!overlay;
     previousOverlay=overlay;previousOverlayReady=inputReady;
+#ifdef OPENNOW_PS4
+    // Decoding = Hardware, but the PS4's decoder didn't open (or the hwdec.try guard skipped it, or it
+    // failed mid-stream): FFmpeg decodes instead. Media::start runs inside Stream::start, so this holds
+    // from the first published streaming frame. Shown in the overlay and on the connecting screen, and
+    // over the picture for 8 s once video runs in software.
+    const bool softwareFallback=streaming&&launch.mode==opennow::VideoMode::h264Hardware&&!media.ps4Hardware();
+    const char* streamNote=softwareFallback?"Hardware decoder unavailable \xC2\xB7 decoding in software":nullptr;
+    static std::uint64_t fallbackSeen=0;
+    if(!softwareFallback)fallbackSeen=0;
+    else if(!fallbackSeen&&media.frames.load())fallbackSeen=now;
+    const bool noteOverVideo=fallbackSeen&&now-fallbackSeen<8000000;
+    const opennow::ui::Overlay overlayModel{keyboard,launcher.active,launcher.speed,inputReady,network.server,streamNote};
+#else
     const opennow::ui::Overlay overlayModel{keyboard,launcher.active,launcher.speed,inputReady,network.server};
+#endif
 #ifndef OPENNOW_HOST_PREVIEW
     if(streaming!=previousStreaming){opennow::gpu::invalidateVideo();previousStreaming=streaming;}
     if(streaming&&media.frames.load()) {
@@ -1105,6 +1185,9 @@ bool draw(ps5::demo::Canvas& c) noexcept {
             if(hardware)c.clear(static_cast<ps5::demo::Color>(0));
             opennow::ui::renderOverlay(c,overlayModel);
         }
+#ifdef OPENNOW_PS4
+        if(!overlay&&noteOverVideo)opennow::ui::renderStreamNote(c,streamNote);
+#endif
         return true;
     }
 #else
@@ -1131,7 +1214,14 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     const bool diskShown=screen==Screen::settings&&settingsPane==SettingsPane::cache;
     const bool diskSame=!diskShown||(disk.enabled==previousDisk.enabled&&disk.available==previousDisk.available&&disk.busy==previousDisk.busy&&
                                      disk.bytes==previousDisk.bytes&&disk.count==previousDisk.count&&disk.error==previousDisk.error);
-    if(!first&&!input&&!uiMotion.animating()&&artGeneration==previousArt&&std::memcmp(&previous,&v,sizeof(v))==0&&
+#ifdef OPENNOW_PS4
+    static const char* previousNote=nullptr;static bool previousUnplayable=false;
+    const bool noteSame=previousNote==streamNote&&previousUnplayable==unplayable;
+    previousNote=streamNote;previousUnplayable=unplayable;
+#else
+    constexpr bool noteSame=true;
+#endif
+    if(!first&&!input&&noteSame&&!uiMotion.animating()&&artGeneration==previousArt&&std::memcmp(&previous,&v,sizeof(v))==0&&
        std::memcmp(&previousCloud,&cv,sizeof(cv))==0&&std::memcmp(&previousLibrary,&lv,sizeof(lv))==0&&previousRecent==rv.revision&&
        previousDefaults==defaults&&previousLaunch==launch&&std::memcmp(&previousSettings,&settings,sizeof(settings))==0&&previousAudio==audio&&
        previousReady==inputReady&&previousKeyboard==keyboard.open&&diskSame&&previousTile==tile.revision&&
@@ -1152,7 +1242,7 @@ bool draw(ps5::demo::Canvas& c) noexcept {
         settings,artCache,++artFrame,keyboard,inputReady,draft,caps,acceptSettings(draft),adjusted,numberEdit,
         numberEdit.open()&&acceptSettings(opennow::ui::applyEdit(numberEdit,draft)),disk,artworkWanted,confirmClear,proposal,confirmFixed,audio,detailAction,tile,&uiMotion,&network
 #ifdef OPENNOW_PS4
-        ,perfLogWanted,endShortcut,shortcutRecording,shortcutNote
+        ,perfLogWanted,endShortcut,shortcutRecording,shortcutNote,streamNote,unplayable
 #endif
         });
     return true;
@@ -1353,6 +1443,10 @@ int main(int argc,char** argv) {
 #ifdef OPENNOW_PS4
     if(FILE* f=std::fopen(opennow_storage_file("ui-perf.on"),"rb")){std::fclose(f);perfLogWanted=true;ps5::demo::setPerfLog(true);}
     loadEndShortcut();
+    // SCE_SYSTEM_SERVICE_PARAM_ID_ENTER_BUTTON_ASSIGN: 0 Circle confirms (Japan/Asia), 1 Cross.
+    int enterButton=1;
+    circleConfirms=sceSystemServiceParamGetInt(1000,&enterButton)==0&&enterButton==0;
+    opennow::ui::setCircleConfirm(circleConfirms);
 #endif
 #ifdef OPENNOW_PS4
     // The PS4 loads libSceNet for a homebrew title only on request: calling sceNetInit without it
@@ -1360,7 +1454,7 @@ int main(int argc,char** argv) {
     const bool netModule=sceSysmoduleLoadModuleInternal(0x8000001C)>=0;
     if (!netModule) {
         published.state=State::failed;
-        std::snprintf(published.message,sizeof(published.message),"Could not load the network module");
+        std::snprintf(published.message,sizeof(published.message),"Could not load the network module. Close OpenNOW and start it again");
     }
     if (netModule) sceNetInit();
 #else
@@ -1377,19 +1471,34 @@ int main(int argc,char** argv) {
     void* thread=nullptr;
     void* artThread=nullptr;
     void* attributes=nullptr;
+#ifdef OPENNOW_PS4
+    // Without libSceNet the worker's first request (and a cover art download) would crash the app: start
+    // neither, so the message above stays up. Circle still closes the app (draw(), workerStarted).
+    int threadResult=netModule?scePthreadAttrInit(&attributes):-1;
+#else
     int threadResult=scePthreadAttrInit(&attributes);
+#endif
     if(threadResult==0) {
         // TLS and session negotiation have nested bounded buffers.
         threadResult=scePthreadAttrSetstacksize(&attributes,2*1024*1024);
         if(threadResult==0) threadResult=scePthreadCreate(&thread,&attributes,worker,nullptr,"opennow-auth");
         scePthreadAttrDestroy(&attributes);
     }
+#ifdef OPENNOW_PS4
+    workerStarted=threadResult==0;
+    if (threadResult!=0&&netModule) {
+#else
     if (threadResult!=0) {
+#endif
         published.state=State::failed;
         std::snprintf(published.message,sizeof(published.message),"Could not start networking worker");
     }
     int artResult=-1;
+#ifdef OPENNOW_PS4
+    if(netModule&&cache.ready()&&activeHttp->ready()&&scePthreadAttrInit(&attributes)==0) {
+#else
     if(cache.ready()&&activeHttp->ready()&&scePthreadAttrInit(&attributes)==0) {
+#endif
         artResult=scePthreadAttrSetstacksize(&attributes,1024*1024);
         if(artResult==0)artResult=scePthreadCreate(&artThread,&attributes,&opennow::art::Cache::run,&cache,"opennow-art");
         scePthreadAttrDestroy(&attributes);
@@ -1399,7 +1508,7 @@ int main(int argc,char** argv) {
     // The screen thread reads the controller once per frame: keep it ahead of video work.
     scePthreadSetprio(scePthreadSelf(),470);
 #endif
-    ps5::demo::run(draw,"OpenNOW PS4 prototype");
+    ps5::demo::run(draw,"OpenNOW PS4");
     cache.requestStop();
     tileCancel.store(true);
     if(tileThread)(void)scePthreadJoin(tileThread,nullptr);

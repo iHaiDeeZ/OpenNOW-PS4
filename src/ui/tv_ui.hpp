@@ -111,8 +111,16 @@ struct Model {
     unsigned endShortcut=0;
     int shortcutRecording=0;
     const char* shortcutNote="";
+    const char* streamNote=nullptr;     // shown on the connecting screen while streaming
+    bool sessionUnplayable=false;       // the session's profile is beyond this console (failure screen)
 };
 void render(ps5::demo::Canvas& canvas, const Model& model) noexcept;
-struct Overlay { const StreamKeyboard& keyboard; bool launcher; unsigned speed; bool inputReady; const char* server=""; };
+struct Overlay { const StreamKeyboard& keyboard; bool launcher; unsigned speed; bool inputReady; const char* server=""; const char* note=nullptr; };
 void renderOverlay(ps5::demo::Canvas& canvas, const Overlay& overlay) noexcept;
+// A small notice at the top left of the stream picture.
+void renderStreamNote(ps5::demo::Canvas& canvas, const char* text) noexcept;
+#ifdef OPENNOW_PS4
+// Consoles set to confirm with Circle: Cross and Circle trade places in hints and messages.
+void setCircleConfirm(bool circle) noexcept;
+#endif
 }

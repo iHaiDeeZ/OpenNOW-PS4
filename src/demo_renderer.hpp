@@ -31,6 +31,8 @@ void run(DrawScene draw, std::string_view ready_message) noexcept;
 void requestStop() noexcept;
 #ifdef OPENNOW_PS4
 void setPerfLog(bool enabled) noexcept;
+// The output mode VideoOut reported when run() opened it, e.g. "1920x1080 / 60 HZ / SDR".
+const char* outputLabel() noexcept;
 #endif
 #ifdef OPENNOW_HOST_PREVIEW
 using PreviewStep = void (*)(unsigned frame) noexcept;
