@@ -12,7 +12,8 @@ inline bool validRegionName(const char* name) noexcept {
     for(std::size_t i=0;i<regionNameSize;++i) {
         const unsigned char ch=name[i];
         if(!ch)return true;
-        if(!((ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch=='-'||ch=='_'))return false;
+        // NVIDIA names regions for display, e.g. "Northern California (USA)".
+        if(ch<32||ch>126||(ch==' '&&(i==0||i+1==regionNameSize||name[i+1]==' '||!name[i+1])))return false;
     }
     return false;
 }

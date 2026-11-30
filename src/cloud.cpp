@@ -13,6 +13,9 @@
 #include <ctime>
 #include <string>
 #include <utility>
+#include <algorithm>
+#include <atomic>
+#include <pthread.h>
 namespace opennow {
 namespace {
 const char* str(const cJSON* j,const char* k) {auto* v=cJSON_GetObjectItemCaseSensitive(j,k);return cJSON_IsString(v)?v->valuestring:"";}
@@ -171,7 +174,7 @@ void parseRegions(const cJSON* root,RegionList& out) noexcept {
     const auto add=[&](const char* name){
         if(!*name)return;
         char origin[272];
-        if(!validRegionName(name)||!cloudControlOrigin(value(name),origin,sizeof(origin))){out.incomplete=true;return;}
+        if(!validRegionName(name)||!cloudControlOrigin(value(name),origin,sizeof(origin)))return;
         for(unsigned i=0;i<out.count;++i)if(!std::strcmp(out.names[i],name))return;
         if(out.count==maxRegions){out.incomplete=true;return;}
         copy(out.names[out.count],name);copy(out.origins[out.count++],origin);
@@ -187,6 +190,25 @@ void parseRegions(const cJSON* root,RegionList& out) noexcept {
         else if(length)out.incomplete=true;
         names=*end?end+1:end;
     }
+}
+// Session discovery asks the regions from a few workers at once, like desktop
+// OpenNOW: one region after another takes longer than the whole budget.
+struct RegionProbe {long status=0;bool failed=true;cJSON* root=nullptr;};
+struct ProbeJob {
+    Request request;void* context;const char* jwt;const char* device;
+    const char (*regions)[512];unsigned count;std::atomic_uint* next;std::uint64_t deadline;RegionProbe* results;
+};
+void* probeRegions(void* arg) noexcept {
+    auto& job=*static_cast<ProbeJob*>(arg);
+    for(unsigned i;(i=job.next->fetch_add(1))<job.count;) {
+        if(monotonicMs()>=job.deadline)continue;
+        char url[768];std::snprintf(url,sizeof(url),"%sv2/session",job.regions[i]);
+        const auto response=job.request(job.context,"GET",url,nullptr,job.jwt,job.device);
+        auto& out=job.results[i];out.status=response.status;
+        out.failed=response.error||response.status<200||response.status>=300;
+        if(!out.failed&&response.body)out.root=cJSON_ParseWithLengthOpts(response.body,response.length+1,nullptr,true);
+    }
+    return nullptr;
 }
 #define OPENNOW_APP_FIELDS "pageInfo{hasNextPage endCursor}items{id title images{GAME_BOX_ART KEY_ART HERO_IMAGE TV_BANNER} variants{id appStore gfn{status features{__typename ... on GfnSubscriptionFeatureValue{key value} ... on GfnSubscriptionFeatureValueList{key values}} library{status}}}}"
 const char* searchQuery=R"(query GetSearchFilterResults($vpcId:String!,$locale:String!,$fetchCount:Int!,$cursor:String!,$searchString:String!,$filters:AppFilterFields!){apps(vpcId:$vpcId,language:$locale,orderBy:"itemMetadata.relevance:DESC,sortName:ASC",first:$fetchCount,after:$cursor,searchQuery:$searchString,filters:$filters){)" OPENNOW_APP_FIELDS "}}";
@@ -604,18 +626,33 @@ RecoveryResult Cloud::recover(const char* jwt,const char* device,std::uint64_t n
                 bool duplicate=false;
                 for(unsigned j=0;j<count;++j)if(!std::strcmp(regions[j],origin)){duplicate=true;break;}
                 if(duplicate)continue;
-                if(count==32||(trust_&&!trust_(context_,origin))){incomplete=true;continue;}
+                bool trusted=!trust_||trust_(context_,origin);
+                for(unsigned w=0;trusted&&trust_&&w<discoveryCount_;++w)trusted=trust_(discovery_[w],origin);
+                if(count==32||!trusted){incomplete=true;continue;}
                 copy(regions[count++],origin);
             }
         }
+        RegionProbe probes[32]{};std::atomic_uint next{0};
+        const unsigned workers=std::min(count,1+discoveryCount_);
+        ProbeJob jobs[1+maxDiscoveryWorkers];pthread_t threads[maxDiscoveryWorkers];bool started[maxDiscoveryWorkers]{};
+        for(unsigned w=0;w<workers;++w)jobs[w]={request_,w?discovery_[w-1]:context_,jwt,device,regions,count,&next,began+15000,probes};
+        pthread_attr_t attributes;const bool attributesReady=pthread_attr_init(&attributes)==0;
+        if(attributesReady)pthread_attr_setstacksize(&attributes,512*1024);
+        // A worker that fails to start leaves its regions to the others.
+        for(unsigned w=1;w<workers;++w)started[w-1]=pthread_create(&threads[w-1],attributesReady?&attributes:nullptr,probeRegions,&jobs[w])==0;
+        if(attributesReady)pthread_attr_destroy(&attributes);
+        probeRegions(&jobs[0]);
+        for(unsigned w=1;w<workers;++w)if(started[w-1])pthread_join(threads[w-1],nullptr);
+        bool unauthorized=false;
         for(unsigned i=0;i<count;++i) {
-            const auto elapsed=monotonicMs()-began;if(elapsed>9000){incomplete=true;break;}
-            std::snprintf(url,sizeof(url),"%sv2/session",regions[i]);auto response=request_(context_,"GET",url,nullptr,jwt,device);
-            if(response.status==401||response.status==403)return failed("Authentication required to check existing sessions");
-            Json root(response);const auto* sessions=obj(root.p,"sessions");
-            if(response.error||response.status<200||response.status>=300||number(obj(root.p,"requestStatus"),"statusCode")!=1||!cJSON_IsArray(sessions)){incomplete=true;continue;}
-            const cJSON* candidate;cJSON_ArrayForEach(candidate,sessions)remoteSeat(candidate,regions[i]);
+            auto& probe=probes[i];
+            unauthorized|=probe.status==401||probe.status==403;
+            const auto* sessions=obj(probe.root,"sessions");
+            if(probe.failed||number(obj(probe.root,"requestStatus"),"statusCode")!=1||!cJSON_IsArray(sessions))incomplete=true;
+            else {const cJSON* candidate;cJSON_ArrayForEach(candidate,sessions)remoteSeat(candidate,regions[i]);}
+            if(probe.root){wipeJson(probe.root);cJSON_Delete(probe.root);}
         }
+        if(unauthorized)return failed("Authentication required to check existing sessions");
         if(!remoteCount_&&incomplete)return failed("Could not check every cloud region. Retry session recovery before launching");
     }
     conflictUntil_=0;

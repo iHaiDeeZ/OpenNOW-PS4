@@ -59,6 +59,12 @@ public:
     const CloudView& library() const {return library_;}
     const Session& session() const {return session_;}
     bool recoveryRequired() const {return recoveryBlocked_;}
+    // Extra request contexts (same Request function) for parallel region checks.
+    static constexpr unsigned maxDiscoveryWorkers=3;
+    void setDiscoveryContexts(void* const* contexts,unsigned count) noexcept {
+        discoveryCount_=count<maxDiscoveryWorkers?count:maxDiscoveryWorkers;
+        for(unsigned i=0;i<discoveryCount_;++i)discovery_[i]=contexts[i];
+    }
 private:
     void fail(const char*) noexcept;
     void failLaunch(const char*) noexcept;
@@ -72,6 +78,7 @@ private:
     void clearSession() noexcept;
     bool controlEndpoint(const cJSON*,char*,std::size_t) noexcept;
     Request request_;void* context_;
+    void* discovery_[maxDiscoveryWorkers]{};unsigned discoveryCount_=0;
     TrustEndpoint trust_;
     CloudView view_{},library_{};Session session_{};
     NetworkView network_{};
