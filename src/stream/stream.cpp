@@ -76,6 +76,7 @@ bool Stream::start(const Session& s,const char* device) {
  }
  char diagnostic[192];std::snprintf(diagnostic,sizeof(diagnostic),"SIGNALING route=%s",route);opennow_media_note(diagnostic);
  if(!ws_->connect()){std::snprintf(diagnostic,sizeof(diagnostic),"Signaling: %s [route=%s]",ws_->get_last_error().c_str(),route);opennow_media_note(diagnostic);fail(diagnostic);release();return false;}
+ rxNotes_=0;opennow_media_note("SIG connected, peer_info sent");
  peerInfo();std::snprintf(status_,sizeof(status_),"Waiting for NVIDIA stream offer");return true;
 }
 void Stream::fail(const char* reason){if(!failed_){failed_=true;inputReady_=false;rumble_.reset();sessionTimer_.active=false;std::snprintf(status_,sizeof(status_),"%s",reason);}}
@@ -117,6 +118,16 @@ void Stream::message(const std::string& message) {
  if(message.find('\0')!=std::string::npos){fail("Invalid signaling JSON");return;}
  auto* root=cJSON_ParseWithLengthOpts(message.c_str(),message.size()+1,nullptr,true);
  if(!cJSON_IsObject(root)){cJSON_Delete(root);fail("Invalid signaling JSON");return;}
+ if(rxNotes_<40){
+  ++rxNotes_;const char* kind="other";char detail[96]{};
+  if(get(root,"hb"))kind="hb";else if(get(root,"peer_info"))kind="peer_info";
+  else if(get(root,"error"))std::snprintf(detail,sizeof(detail),"error:%.60s",cJSON_IsString(get(root,"error"))?text(root,"error"):"non-string");
+  else if(auto* m=get(root,"peer_msg")){
+   const std::string nested=text(m,"msg");auto* parsed=cJSON_ParseWithLengthOpts(nested.c_str(),nested.size()+1,nullptr,true);
+   std::snprintf(detail,sizeof(detail),"peer_msg type=%.24s candidate=%d bytes=%zu",cJSON_IsObject(parsed)?text(parsed,"type"):"?",cJSON_IsObject(parsed)&&get(parsed,"candidate")?1:0,nested.size());cJSON_Delete(parsed);
+  }else if(get(root,"ack"))kind="ack";
+  char note[160];std::snprintf(note,sizeof(note),"SIG rx %s bytes=%zu",*detail?detail:kind,message.size());opennow_media_note(note);
+ }
  auto* info=get(root,"peer_info");auto* id=get(info,"id");
  if(integer(id)&&!std::strcmp(text(info,"name"),name_.c_str()))peerId_=id->valueint;
  auto* ack=get(root,"ackid");
