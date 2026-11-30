@@ -39,7 +39,7 @@ bool httpsFetch(void*,const char* url,unsigned char* buffer,std::size_t capacity
     curl_easy_setopt(easy,CURLOPT_PROTOCOLS_STR,"https");
     curl_easy_setopt(easy,CURLOPT_FOLLOWLOCATION,0L);
     curl_easy_setopt(easy,CURLOPT_PROXY,"");
-    curl_easy_setopt(easy,CURLOPT_USERAGENT,"OpenNOW-PS5");
+    curl_easy_setopt(easy,CURLOPT_USERAGENT,"OpenNOW-PS4");
     curl_easy_setopt(easy,CURLOPT_MAXFILESIZE_LARGE,static_cast<curl_off_t>(capacity));
     curl_easy_setopt(easy,CURLOPT_CONNECTTIMEOUT,8L);
     curl_easy_setopt(easy,CURLOPT_TIMEOUT,15L);

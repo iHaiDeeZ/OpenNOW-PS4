@@ -292,7 +292,7 @@ void chrome(Canvas& c, const Model& m, string_view title, bool nav, const Hint* 
         label(c,Face::mono,13,x+10,66,tag,violet,0.08f);
     }
     const char* status=signedIn?(m.login.sessionSaved?"Login saved":"Login not saved"):"Not signed in";
-    const char* build="PS5 \xC2\xB7 ALPHA";
+    const char* build="PS4 \xC2\xB7 ALPHA";
     const float statusRow=9+8+textWidth(Face::mono,15,status)+18+1+18+textWidth(Face::mono,15,build);
     const float sw=statusRow+50, sx=1856-sw;
     panel(c,sx,36,sw,60,30,true);
@@ -894,10 +894,10 @@ DraftStatus draftStatus(const Model& m) {
     if(dirty&&problem){s.title="Can\xE2\x80\x99t save yet";s.body=problem;s.tone=coral;}
     else if(dirty&&m.adjusted){std::snprintf(s.buffer,sizeof(s.buffer),"%u setting%s adjusted",m.adjusted,m.adjusted==1?"":"s");s.title=s.buffer;s.body="Changed to fit Software decoding. Kept until you Save or Revert.";s.tone=yellow;}
     else if(dirty){std::snprintf(s.buffer,sizeof(s.buffer),"%u unsaved change%s",rowCount(dirty),rowCount(dirty)==1?"":"s");s.title=s.buffer;s.body="Kept until you Save or Revert, even if you leave.";s.tone=yellow;}
-    else if(m.settings.saveError){std::snprintf(s.buffer,sizeof(s.buffer),"Couldn\xE2\x80\x99t save on this PS5 \xC2\xB7 error %d",m.settings.saveError);s.title="Not saved";s.body=s.buffer;s.tone=coral;}
-    else if(m.settings.savedUnavailable){s.title="Saved choice not qualified";s.body="It doesn\xE2\x80\x99t work on this PS5 or output now. Using the best available.";s.tone=yellow;}
+    else if(m.settings.saveError){std::snprintf(s.buffer,sizeof(s.buffer),"Couldn\xE2\x80\x99t save on this PS4 \xC2\xB7 error %d",m.settings.saveError);s.title="Not saved";s.body=s.buffer;s.tone=coral;}
+    else if(m.settings.savedUnavailable){s.title="Saved choice not qualified";s.body="It doesn\xE2\x80\x99t work on this PS4 or output now. Using the best available.";s.tone=yellow;}
     else if(m.settings.loadCorrupt||m.settings.loadUnreadable){s.title="Saved settings ignored";s.body="They couldn\xE2\x80\x99t be read. Using the best available.";s.tone=yellow;}
-    else {s.title=m.settings.saved?"Saved on this PS5":"Best available";s.body=m.settings.saved?"Used when you press Play.":"Used when you press Play. Not saved yet.";s.tone=mint;}
+    else {s.title=m.settings.saved?"Saved on this PS4":"Best available";s.body=m.settings.saved?"Used when you press Play.":"Used when you press Play. Not saved yet.";s.tone=mint;}
     return s;
 }
 void draftCard(Canvas& c, const Model& m) {
@@ -919,7 +919,7 @@ void draftCard(Canvas& c, const Model& m) {
         fitted(c,Face::mono,15,ix,at,d.persist_game_settings?"Keep game settings":"Fresh game settings",iw,face);at+=22;
         rule(c,ix,at,iw);at+=26;
         eyebrow(c,ix,at,"Applies to",muted,13);at+=14;
-        at+=drawWrapped(c,Face::semibold,14,ix,at,22,"Every controller on this PS5, from the next stream",iw,2,muted)*22.0f+12;
+        at+=drawWrapped(c,Face::semibold,14,ix,at,22,"Every controller on this PS4, from the next stream",iw,2,muted)*22.0f+12;
     } else {
         std::snprintf(text,sizeof(text),"%d\xC3\x97%d \xC2\xB7 %d FPS",d.width,d.height,d.fps);
         fitted(c,Face::mono,15,ix,at,text,iw,face);at+=26;
@@ -929,7 +929,7 @@ void draftCard(Canvas& c, const Model& m) {
         std::snprintf(text,sizeof(text),"%s audio",d.audio_mode==audio::Mode::automatic?"Auto":d.audio_mode==audio::Mode::stereo?"Stereo":audio::modeLabel(d.audio_mode));
         fitted(c,Face::mono,15,ix,at,text,iw,face);at+=22;
         rule(c,ix,at,iw);at+=26;
-        eyebrow(c,ix,at,"This PS5 output",muted,13);at+=14;
+        eyebrow(c,ix,at,"This PS4 output",muted,13);at+=14;
         at+=drawWrapped(c,Face::mono,14,ix,at,22,outputLabel(m),iw,2,muted)*22.0f+12;
     }
     const auto s=draftStatus(m);
@@ -962,7 +962,7 @@ void streamPane(Canvas& c, const Model& m) {
         }
         case StreamRow::decoding: {
             head="Decoding";
-            sub=!anyHardware?"Hardware decoding isn\xE2\x80\x99t qualified on this PS5":d.hardware()?"PS5 video decoder":"CPU decoding, H.264 only";
+            sub=!anyHardware?"Hardware decoding isn\xE2\x80\x99t qualified on this PS4":d.hardware()?"PS4 video decoder":"CPU decoding, H.264 only";
             if(!anyHardware)subColor=yellow;
             const Option o[]={{"Hardware accelerated",d.hardware(),!anyHardware},{"Software",!d.hardware(),false}};
             segments(c,m,0,rx,cy,o,2);
@@ -971,7 +971,7 @@ void streamPane(Canvas& c, const Model& m) {
         case StreamRow::codec: {
             head="Codec";
             const bool hevc=m.caps.hevcSdr||m.caps.hevcHdr;
-            sub=!d.hardware()?"Software decodes H.264 only":!hevc?"HEVC isn\xE2\x80\x99t qualified on this PS5":"AV1 is unavailable in this port";
+            sub=!d.hardware()?"Software decodes H.264 only":!hevc?"HEVC isn\xE2\x80\x99t qualified on this PS4":"AV1 is unavailable in this port";
             if(!d.hardware()||!hevc)subColor=yellow;
             const Option o[]={{"H.264",!d.tenBit(),d.hardware()&&!m.caps.h264Hardware},{"HEVC",d.tenBit(),!d.hardware()||!hevc},{"AV1",false,true}};
             segments(c,m,1,rx,cy,o,3);
@@ -1001,7 +1001,7 @@ void streamPane(Canvas& c, const Model& m) {
             break;
         case StreamRow::hdr: {
             head="HDR";
-            sub=!d.tenBit()?"Needs HEVC and hardware decoding":!m.caps.hevcHdr?"HDR isn\xE2\x80\x99t qualified on this PS5":"HEVC Main10 with HDR10";
+            sub=!d.tenBit()?"Needs HEVC and hardware decoding":!m.caps.hevcHdr?"HDR isn\xE2\x80\x99t qualified on this PS4":"HEVC Main10 with HDR10";
             if(d.tenBit()&&!m.caps.hevcHdr)subColor=yellow;
             const Option o[]={{"Off",!d.hdr(),d.tenBit()&&!m.caps.hevcSdr},{"On",d.hdr(),!d.tenBit()||!m.caps.hevcHdr}};
             segments(c,m,2,rx,cy,o,2);
@@ -1064,10 +1064,10 @@ void cachePane(Canvas& c, const Model& m) {
     float y=rowsTop;
     const float usageH=120;
     rowFrame(c,m,rowsX,y,rowsW,usageH,false);
-    const char* state=d.error?"Cover art storage reported an error on this PS5":d.busy?"Updating\xE2\x80\xA6":!d.enabled?"Saving is off":"oldest removed first when full";
+    const char* state=d.error?"Cover art storage reported an error on this PS4":d.busy?"Updating\xE2\x80\xA6":!d.enabled?"Saving is off":"oldest removed first when full";
     if(known)std::snprintf(line,sizeof(line),"%zu of %u images \xC2\xB7 %s",d.count,art::DiskCache::slots,state);
     else std::snprintf(line,sizeof(line),"%s \xC2\xB7 saved covers aren\xE2\x80\x99t counted until saving is on",state);
-    rowText(c,rowsX,y,usageH,"Cover art on this PS5",line,d.error?coral:muted,false,face,640);
+    rowText(c,rowsX,y,usageH,"Cover art on this PS4",line,d.error?coral:muted,false,face,640);
     if(known)std::snprintf(big,sizeof(big),megabytes<10?"%.1f MB":"%.0f MB",megabytes);
     else std::snprintf(big,sizeof(big),"Unknown");
     std::snprintf(line,sizeof(line),"of %zu MB",art::DiskCache::budgetBytes>>20);
@@ -1081,7 +1081,7 @@ void cachePane(Canvas& c, const Model& m) {
     y+=usageH+4;
     const bool toggleFocus=m.settingsContent&&m.settingsRow==0, clearFocus=m.settingsContent&&m.settingsRow==1;
     rowFrame(c,m,rowsX,y,rowsW,84,toggleFocus);
-    rowText(c,rowsX,y,84,"Save cover art on this PS5","Off keeps covers in memory only. They download again each launch.");
+    rowText(c,rowsX,y,84,"Save cover art on this PS4","Off keeps covers in memory only. They download again each launch.");
     toggle(c,m,0,rx,y+42,m.artworkWanted);
     y+=88;
     rowFrame(c,m,rowsX,y,rowsW,84,clearFocus);
@@ -1090,8 +1090,8 @@ void cachePane(Canvas& c, const Model& m) {
         d.busy?"Busy right now. Try again in a moment.":"Nothing saved to clear.");
     valuePill(c,rx,y+42,"Clear cache",true,canClear);
     y+=88+20;
-    if(m.settings.cacheSaveError){std::snprintf(line,sizeof(line),"Couldn\xE2\x80\x99t save this choice on this PS5 \xC2\xB7 error %d",m.settings.cacheSaveError);dot(c,rowsX+30,y+12,coral);label(c,Face::bold,16,rowsX+46,y+12,line,coral);}
-    else {dot(c,rowsX+30,y+12,mint);label(c,Face::bold,16,rowsX+46,y+12,"Saved on this PS5 \xC2\xB7 changes apply right away",muted);}
+    if(m.settings.cacheSaveError){std::snprintf(line,sizeof(line),"Couldn\xE2\x80\x99t save this choice on this PS4 \xC2\xB7 error %d",m.settings.cacheSaveError);dot(c,rowsX+30,y+12,coral);label(c,Face::bold,16,rowsX+46,y+12,line,coral);}
+    else {dot(c,rowsX+30,y+12,mint);label(c,Face::bold,16,rowsX+46,y+12,"Saved on this PS4 \xC2\xB7 changes apply right away",muted);}
 }
 void accountPane(Canvas& c, const Model& m) {
     float y=rowsTop;
@@ -1106,8 +1106,8 @@ void accountPane(Canvas& c, const Model& m) {
     const float bw=textWidth(Face::mono,13,tier,0.08f)+20;
     c.roundRect(tx+nw+12,cy-36,bw,24,10,m.login.sessionSaved?violet:yellow,41);
     label(c,Face::mono,13,tx+nw+22,cy-24,tier,m.login.sessionSaved?violet:yellow,0.08f);
-    label(c,Face::bold,17,tx,cy+6,"Signed in to GeForce NOW on this PS5",muted);
-    label(c,Face::semibold,14,tx,cy+30,m.login.sessionSaved?"Login saved on this PS5 and restored when OpenNOW starts.":"Signed in for now \xC2\xB7 the login couldn\xE2\x80\x99t be saved on this PS5.",m.login.sessionSaved?muted:yellow);
+    label(c,Face::bold,17,tx,cy+6,"Signed in to GeForce NOW on this PS4",muted);
+    label(c,Face::semibold,14,tx,cy+30,m.login.sessionSaved?"Login saved on this PS4 and restored when OpenNOW starts.":"Signed in for now \xC2\xB7 the login couldn\xE2\x80\x99t be saved on this PS4.",m.login.sessionSaved?muted:yellow);
     y+=cardH+4;
     const bool focused=m.settingsContent;
     rowFrame(c,m,rowsX,y,rowsW,84,focused);
@@ -1115,12 +1115,12 @@ void accountPane(Canvas& c, const Model& m) {
     valuePill(c,rowsX+rowsW-22,y+42,"Sign out of NVIDIA",true);
     y+=88;
     rowFrame(c,m,rowsX,y,rowsW,84,false);
-    rowText(c,rowsX,y,84,"Your password stays with NVIDIA","OpenNOW never asks for it. Sign-in happens on NVIDIA\xE2\x80\x99s site with a one-time code from this PS5.",muted,false,face,1200);
+    rowText(c,rowsX,y,84,"Your password stays with NVIDIA","OpenNOW never asks for it. Sign-in happens on NVIDIA\xE2\x80\x99s site with a one-time code from this PS4.",muted,false,face,1200);
 }
 void aboutPane(Canvas& c, const Model& m) {
     float y=rowsTop;
     rowFrame(c,m,rowsX,y,rowsW,84,false);
-    rowText(c,rowsX,y,84,"Version","OpenNOW for PS5 \xC2\xB7 alpha build");
+    rowText(c,rowsX,y,84,"Version","OpenNOW for PS4 \xC2\xB7 alpha build");
     infoValue(c,rowsX+rowsW-22,y+42,OPENNOW_VERSION,face);
     y+=88;
     const float h=136;
@@ -1262,8 +1262,8 @@ void sheetActions(Canvas& c, const Model& m, const Button& confirm, const Button
     hintRow(c,h,2,81,984);
 }
 void signOutConfirm(Canvas& c, const Model& m) {
-    confirmSheet(c,m,Sheet::signOut,coral,"Sign out","Sign out of NVIDIA on this PS5?",
-        "The saved login is deleted from this PS5. Signing out doesn\xE2\x80\x99t remove games from your GeForce NOW library or change purchases on Steam, Epic or other stores.");
+    confirmSheet(c,m,Sheet::signOut,coral,"Sign out","Sign out of NVIDIA on this PS4?",
+        "The saved login is deleted from this PS4. Signing out doesn\xE2\x80\x99t remove games from your GeForce NOW library or change purchases on Steam, Epic or other stores.");
     sheetActions(c,m,{Glyph::cross,"Sign out",true},{Glyph::circle,"Cancel"});
 }
 void clearConfirm(Canvas& c, const Model& m) {
@@ -1353,7 +1353,7 @@ void numberEditor(Canvas& c, const Model& m) {
     const char* problem=settingsProblem(candidate,true);
     const float sy=y+392;
     if(problem){dot(c,x+56,sy,coral);label(c,Face::black,20,x+72,sy,problem,coral);}
-    else if(!m.editAvailable){dot(c,x+56,sy,yellow);label(c,Face::black,20,x+72,sy,"Not qualified for this PS5 and output \xC2\xB7 Save stays off",yellow);}
+    else if(!m.editAvailable){dot(c,x+56,sy,yellow);label(c,Face::black,20,x+72,sy,"Not qualified for this PS4 and output \xC2\xB7 Save stays off",yellow);}
     else {dot(c,x+56,sy,mint);label(c,Face::black,20,x+72,sy,"Valid",mint);}
     const char* range=resolution?(candidate.hardware()?"Width 320 to 3840, height 180 to 2160, both even.":"Software decoding: width 320 to 1920, height 180 to 1080, both even."):
         e.row==StreamRow::fps?(candidate.hardware()?"Any whole number from 30 to 120.":"Software decoding: 30 to 60."):"Any whole number from 4 to 100.";
@@ -1402,7 +1402,7 @@ void homeTileSheet(Canvas& c, const Model& m) {
         c.roundRect(81,y,553,8,4,face,41);
         c.roundRect(81,y,std::max(8.0f,553.0f*follow(m,motionKey(barAnim,2),static_cast<float>(std::min(t.percent,100U))/100.0f,10,0.0005f)),8,4,accent);
         y+=42;
-        drawWrapped(c,Face::semibold,18,81,y,27,"OpenNOW downloads the cover and hero art and writes a launcher tile to this PS5. Keep OpenNOW open until it finishes.",553,4,muted);
+        drawWrapped(c,Face::semibold,18,81,y,27,"OpenNOW downloads the cover and hero art and writes a launcher tile to this PS4. Keep OpenNOW open until it finishes.",553,4,muted);
         actionButton(c,{Glyph::circle,t.cancelling?"Cancelling\xE2\x80\xA6":"Cancel"},81,876,72,553,20,30,!t.cancelling);
         if(!t.cancelling)focusRing(c,m,1,81,876,553,72,26);
         if(!t.cancelling){const Hint h[]={{Glyph::circle,"Cancel"}};hintRow(c,h,1,81,984);}
@@ -1500,7 +1500,7 @@ void signIn(Canvas& c, const Model& m) {
     if(waiting) {
         string_view url(v.url);
         if(url.rfind("https://",0)==0)url.remove_prefix(8);
-        std::snprintf(text,sizeof(text),"Or visit %.*s on any device and enter this code. Your login stays saved on this PS5.",static_cast<int>(url.size()),url.data());
+        std::snprintf(text,sizeof(text),"Or visit %.*s on any device and enter this code. Your login stays saved on this PS4.",static_cast<int>(url.size()),url.data());
     } else if(requesting||failed||(v.state==State::cancelled&&*v.message))std::snprintf(text,sizeof(text),"%s",v.message);
     else std::snprintf(text,sizeof(text),"OpenNOW connects to your GeForce NOW account without storing your NVIDIA password. Sign in from your phone, then come straight back to the controller.");
     y+=drawWrapped(c,Face::semibold,22,120,y,37,text,800,3,failed?coral:muted)*37.0f;

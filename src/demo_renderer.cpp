@@ -22,6 +22,9 @@ extern "C" unsigned long long sceKernelGetProcessTime();
 
 #include <array>
 #include <atomic>
+#ifdef OPENNOW_PS4
+#include <emmintrin.h>
+#endif
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -581,6 +584,26 @@ void flush_range(void *address, std::size_t length) noexcept
     __asm__ volatile("mfence" ::: "memory");
 #endif
 }
+
+#ifdef OPENNOW_PS4
+// Copies a finished 1080p frame from cached memory into a write-combined frame buffer with
+// non-temporal stores: full 64-byte lines go out without reading the destination.
+void copy_to_frame(void *frame, const std::uint32_t *from) noexcept
+{
+    auto *to = static_cast<__m128i *>(frame);
+    const auto *source = reinterpret_cast<const __m128i *>(from);
+    constexpr std::size_t lines = std::size_t(frame_width) * frame_height * 4 / 64;
+    for (std::size_t line = 0; line < lines; ++line, to += 4, source += 4)
+    {
+        const __m128i a = _mm_load_si128(source), b = _mm_load_si128(source + 1);
+        const __m128i c = _mm_load_si128(source + 2), d = _mm_load_si128(source + 3);
+        _mm_stream_si128(to, a);
+        _mm_stream_si128(to + 1, b);
+        _mm_stream_si128(to + 2, c);
+        _mm_stream_si128(to + 3, d);
+    }
+}
+#endif
 } // namespace
 
 int Canvas::shiftX() const noexcept {return static_cast<int>(std::lround(offsetX_));}
@@ -1349,10 +1372,26 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
     if (result < 0)
         halt("OpenNOW: direct-memory mapping failed");
 
-    Canvas first{static_cast<std::uint32_t *>(mapped)};
     auto *second_frame = static_cast<std::uint8_t *>(mapped) + frame_bytes;
+#ifdef OPENNOW_PS4
+    // The UI is drawn into ordinary cached memory and each finished frame is copied out. Blending
+    // reads every pixel back, and reads from the write-combined (garlic) frame buffers are uncached:
+    // drawing in place made every menu frame crawl on Jaguar.
+    constexpr std::size_t ui_bytes = std::size_t(frame_width) * frame_height * 4;
+    auto *ui = static_cast<std::uint32_t *>(std::aligned_alloc(64, ui_bytes));
+    if (!ui)
+        halt("OpenNOW: UI allocation failed");
+    std::memset(ui, 0, ui_bytes);
+    Canvas first{ui};
+    Canvas &second = first;
+    draw(first);
+    copy_to_frame(mapped, ui);
+    copy_to_frame(second_frame, ui);
+#else
+    Canvas first{static_cast<std::uint32_t *>(mapped)};
     Canvas second{reinterpret_cast<std::uint32_t *>(second_frame)};
     draw(first);
+#endif
     // The second buffer is drawn before its first presentation.
     flush_range(mapped, memory_bytes);
 
@@ -1400,6 +1439,9 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
         // Poll promptly so a 60 FPS stream does not wait another 16 ms for a flip.
         while (!stopRequested.load()&&!draw(canvas)) sceKernelUsleep(2000);
         if(stopRequested.load())break;
+#ifdef OPENNOW_PS4
+        copy_to_frame(index ? second_frame : mapped, ui);
+#endif
         flush_range(index ? second_frame : mapped,frame_bytes);
         if (sceVideoOutSubmitFlip(video,index,1,++serial)<0)
             halt("OpenNOW: flip failed");

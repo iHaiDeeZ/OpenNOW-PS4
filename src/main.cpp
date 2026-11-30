@@ -489,7 +489,7 @@ void* worker(void*) {
                 launchSettings=cloud.session().settings;
                 pthread_mutex_lock(&viewMutex);publishedLaunch=launchSettings;pthread_mutex_unlock(&viewMutex);
                 streamAttempted=true;
-                if(!acceptSettings(launchSettings))std::snprintf(streamFailure,sizeof(streamFailure),"The accepted session profile is not qualified for this PS5");
+                if(!acceptSettings(launchSettings))std::snprintf(streamFailure,sizeof(streamFailure),"The accepted session profile is not qualified for this PS4");
                 else {++streamGeneration;inputQueue.clear();stream.start(cloud.session(),id);}
             }
 #endif
@@ -1215,7 +1215,7 @@ int main(int argc,char** argv) {
         scePthreadAttrDestroy(&attributes);
     }
     if(artResult==0)artCache=&cache;
-    ps5::demo::run(draw,"OpenNOW PS5 prototype");
+    ps5::demo::run(draw,"OpenNOW PS4 prototype");
     cache.requestStop();
     tileCancel.store(true);
     if(tileThread)(void)scePthreadJoin(tileThread,nullptr);
