@@ -16,7 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <pthread.h>
-#ifdef OPENNOW_PS5
+#if defined(OPENNOW_PS5)||defined(OPENNOW_PC_PROBE)
 extern "C" void opennow_network_note(const char*);
 #else
 static void opennow_network_note(const char*) {}
@@ -580,8 +580,36 @@ void Cloud::start(const Game& game,const char* jwt,const char* device,std::uint6
     char* body=cJSON_PrintUnformatted(root);cJSON_Delete(root);if(!body){failLaunch("Out of memory");return;}
     char url[768];std::snprintf(url,sizeof(url),"%sv2/session?keyboardLayout=en-US_qwerty&languageCode=en_US",allocationBase_);
     view_.state=CloudState::starting;
+    lastJwt_=jwt;lastDevice_=device;adsAnswered_=0;
     auto r=request_(context_,"POST",url,body,jwt,device);cJSON_free(body);parseSession(r);nextPoll_=now+3;
     if(!*session_.id&&(r.error||(r.status>=200&&r.status<300)||r.status==408||r.status==425||r.status==429||r.status>=500))recoveryBlocked_=true;
+}
+// Free accounts on the web-client identity get queue adverts; the queue holds
+// until each advert is answered. Answer "could not show it" (adAction 5), as the
+// web client and OpenNOW-vita do, once per advert, retrying after a failure.
+void Cloud::answerAds(const cJSON* session) noexcept {
+    const cJSON* ads=obj(session,"sessionAds");if(!cJSON_IsArray(ads))ads=obj(session,"ads");
+    if(!cJSON_IsArray(ads)||!*session_.id)return;
+    const cJSON* ad;
+    cJSON_ArrayForEach(ad,ads) {
+        char id[96]{};const auto* value=obj(ad,"adId");
+        if(cJSON_IsString(value))put(id,sizeof(id),value->valuestring);else if(cJSON_IsNumber(value))std::snprintf(id,sizeof(id),"%.0f",value->valuedouble);
+        if(!*id||!safeId(id))continue;
+        bool done=false;for(unsigned i=0;i<adsAnswered_&&i<8;++i)done|=!std::strcmp(answeredAds_[i],id);
+        if(done)continue;
+        auto* body=cJSON_CreateObject();cJSON_AddNumberToObject(body,"action",6);
+        auto* update=cJSON_CreateObject();cJSON_AddItemToArray(cJSON_AddArrayToObject(body,"adUpdates"),update);
+        cJSON_AddStringToObject(update,"adId",id);cJSON_AddNumberToObject(update,"adAction",5);
+        cJSON_AddNumberToObject(update,"clientTimestamp",static_cast<double>(std::time(nullptr)));
+        cJSON_AddStringToObject(update,"cancelReason","FAILED_TO_REQUEST_ADS");
+        for(const char* key:{"watchedTimeInMs","pausedTimeInMs","adDurationInMs"})cJSON_AddNumberToObject(update,key,0);
+        char* text=cJSON_PrintUnformatted(body);cJSON_Delete(body);if(!text)return;
+        char url[768];std::snprintf(url,sizeof(url),"%sv2/session/%s",*controlBase_?controlBase_:base_,session_.id);
+        const auto r=request_(context_,"PUT",url,text,lastJwt_,lastDevice_);cJSON_free(text);
+        int code=-1;{Json reply(r);code=number(obj(reply.p,"requestStatus"),"statusCode");}
+        char note[160];std::snprintf(note,sizeof(note),"CLOUD queue advert answered: HTTP %ld code %d",r.status,code);opennow_network_note(note);
+        if(!r.error&&r.status>=200&&r.status<300&&code==1&&adsAnswered_<8)copy(answeredAds_[adsAnswered_++],id);
+    }
 }
 bool Cloud::controlEndpoint(const cJSON* session,char* out,std::size_t capacity) noexcept {
     char learned[512];if(!controlOrigin(session,learned,sizeof(learned)))return true;
@@ -702,7 +730,9 @@ RecoveryResult Cloud::recover(const char* jwt,const char* device,std::uint64_t n
     bool webrtc=false;const cJSON* metadata;cJSON_ArrayForEach(metadata,obj(request,"metaData"))if(!std::strcmp(str(metadata,"key"),"GSStreamerType")&&!std::strcmp(str(metadata,"value"),"WebRTC"))webrtc=true;
     if((!webrtc&&!hasRetained)||cJSON_IsTrue(obj(request,"secureRTSPSupported"))||number(request,"streamerVersion")==14)return failed("Existing session uses an unsupported transport. Stop it explicitly to launch again");
     Session baseline=hasRetained?saved:Session{};if(!hasRetained){baseline.settings=settings;baseline.audioChannels=audioChannels;}
-    if(const char* error=acceptedProfile(session,baseline,hasRetained,audioChannels,nullptr,session_))return failed(error);
+    // Web-client sessions report no streaming features: read them with the requested profile as the base.
+    const bool browserSession=!std::strcmp(str(request,"clientPlatformName"),"browser");
+    if(const char* error=acceptedProfile(session,baseline,hasRetained||browserSession,audioChannels,nullptr,session_))return failed(error);
     allocationSettings_=session_.settings;const unsigned channels=session_.audioChannels;const int hdr=session_.settings.hdr()?1:0;
     if(status>=2&&status<=5) {
         char subSession[37];if(!newSubSession(subSession))return failed("Could not create resume identity. The session is retained");
@@ -745,6 +775,7 @@ bool Cloud::parseSession(const Response& r) noexcept {
             r.status,num(status,"statusCode",-1),str(status,"statusDescription"),
             str(status,"unifiedErrorCode"),num(sess,"errorCode",-1));
         if(cJSON_IsNumber(obj(status,"unifiedErrorCode")))std::snprintf(text,sizeof(text),"HTTP %ld code %d / %.64s / unified %d / session %d",r.status,num(status,"statusCode",-1),str(status,"statusDescription"),num(status,"unifiedErrorCode"),num(sess,"errorCode",-1));
+        if(num(status,"statusCode",-1)==81)std::snprintf(text,sizeof(text),"NVIDIA refused the stream: this account is in limited mode (free tier). Try again later");
         failLaunch(text);return false;}
     if(!cJSON_IsObject(sess)){failLaunch("Cloud session response missing session");return false;}
     const char* returnedId=str(sess,"sessionId");
@@ -752,6 +783,7 @@ bool Cloud::parseSession(const Response& r) noexcept {
     if(*returnedId)copy(session_.id,returnedId);
     if(!*session_.id){failLaunch("Cloud session response missing ID");return false;}
     const int state=sessionStatus(sess);
+    answerAds(sess);
     if(state==7){clearSession();recoveryBlocked_=false;failLaunch("Cloud session ended");return false;}
     if((state==4||state==5)&&!resumePending_){failLaunch("Cloud session paused. Resume or stop it before launching again");return false;}
     if(!controlEndpoint(sess,controlBase_,sizeof(controlBase_)))return false;
@@ -816,6 +848,7 @@ void Cloud::tick(const char* jwt,const char* device,std::uint64_t now) noexcept 
     currentNow_=now;
     if(resumePending_&&(now>=resumeDeadline_||resumePolls_++>=60)){failLaunch("Cloud session resume timed out. The session is retained");return;}
     nextPoll_=now+3;char url[768];std::snprintf(url,sizeof(url),"%sv2/session/%s",*controlBase_?controlBase_:base_,session_.id);
+    lastJwt_=jwt;lastDevice_=device;
     auto r=request_(context_,"GET",url,nullptr,jwt,device);
     const bool cancelled=r.error&&(std::strstr(r.error,"cancel")||std::strstr(r.error,"Cancel"));
     const bool transient=(r.error&&!cancelled)||r.status==408||r.status==425||r.status==429||r.status==500||r.status==502||r.status==503||r.status==504;

@@ -383,6 +383,9 @@ void Login::refresh(std::uint64_t now) noexcept {
         }
         Json error(r);
         const char* code = string(error.value,"error");
+#ifdef OPENNOW_PC_PROBE
+        std::fprintf(stderr,"  [login] %s grant: HTTP %ld error=%s%s%s\n",client?"client_token":"refresh_token",r.status,code,r.error?" curl=":"",r.error?r.error:"");
+#endif
         const bool rejected = !r.error && (r.status == 400 || r.status == 401) &&
             (!std::strcmp(code,"invalid_grant") || !std::strcmp(code,"invalid_token") ||
              !std::strcmp(code,"expired_token") || !std::strcmp(code,"token_revoked") ||
@@ -466,6 +469,10 @@ bool Login::restore(char (&deviceId)[37], std::uint64_t now) noexcept {
     view_ = {}; view_.state = State::requesting; restoring_ = true;
     view_.canSignOut = true;
     copy(view_.message,"Restoring saved NVIDIA login...");
+#ifdef OPENNOW_PC_PROBE
+    // The probe reuses a token with time left instead of refreshing on every run.
+    if (serviceExpiresAt_ > now + 600) { verify(now); return true; }
+#endif
     refresh(now);
     return true;
 }

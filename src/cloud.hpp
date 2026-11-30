@@ -75,11 +75,14 @@ private:
     bool parseSession(const Response&) noexcept;
     struct RemoteSeat {char id[128]{},appId[96]{},base[512]{},control[512]{};};
     void remoteSeat(const cJSON*,const char*) noexcept;
+    void answerAds(const cJSON*) noexcept;
     void clearSession() noexcept;
     bool controlEndpoint(const cJSON*,char*,std::size_t) noexcept;
     Request request_;void* context_;
     void* discovery_[maxDiscoveryWorkers]{};unsigned discoveryCount_=0;
     char lastNote_[384]{};
+    char answeredAds_[8][96]{};unsigned adsAnswered_=0;
+    const char* lastJwt_=nullptr;const char* lastDevice_=nullptr;
     TrustEndpoint trust_;
     CloudView view_{},library_{};Session session_{};
     NetworkView network_{};
