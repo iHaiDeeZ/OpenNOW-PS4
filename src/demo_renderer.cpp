@@ -10,6 +10,8 @@
 #include "demo_renderer.hpp"
 #ifdef OPENNOW_GPU
 #include "stream/native/gpu_presenter.hpp"
+#endif
+#if defined(OPENNOW_GPU) || defined(OPENNOW_PS4)
 #include "account_file.hpp"
 #include "app_storage.h"
 extern "C" unsigned long long sceKernelGetProcessTime();
@@ -1194,6 +1196,11 @@ void read_asset_text(const char *path, std::span<char> destination,
 }
 
 void requestStop() noexcept {stopRequested.store(true);}
+#ifdef OPENNOW_PS4
+namespace {std::atomic_bool perfLog{false};}
+// Settings > Storage > Performance log: frame times into ui-perf.log (off by default).
+void setPerfLog(bool enabled) noexcept {perfLog.store(enabled);}
+#endif
 
 #ifdef OPENNOW_HOST_PREVIEW
 namespace {
@@ -1248,7 +1255,7 @@ void runFrames(DrawScene draw, unsigned count, PreviewStep step, const char *dir
 }
 #endif
 
-#ifdef OPENNOW_GPU
+#if defined(OPENNOW_GPU) || defined(OPENNOW_PS4)
 namespace
 {
 // Summarizes interface frame cost in ui-perf.log: CPU raster, GPU upload plus
@@ -1429,6 +1436,9 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
     // Wait for completion before recycling a displayed buffer.
     unsigned index=0;
     std::int64_t serial=1;
+#ifdef OPENNOW_PS4
+    static FramePerf perf;
+#endif
     while(!stopRequested.load()) {
         struct kevent event{}; int count=0; unsigned timeout=2000000;
         const int waited=sceKernelWaitEqueue(queue,&event,1,&count,&timeout);
@@ -1437,7 +1447,13 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
         index^=1;
         auto& canvas=index ? second : first;
         // Poll promptly so a 60 FPS stream does not wait another 16 ms for a flip.
+#ifdef OPENNOW_PS4
+        auto begin=sceKernelGetProcessTime();
+        while (!stopRequested.load()&&!draw(canvas)) {perf.idle();sceKernelUsleep(2000);begin=sceKernelGetProcessTime();}
+        const auto drawn=sceKernelGetProcessTime();
+#else
         while (!stopRequested.load()&&!draw(canvas)) sceKernelUsleep(2000);
+#endif
         if(stopRequested.load())break;
 #ifdef OPENNOW_PS4
         copy_to_frame(index ? second_frame : mapped, ui);
@@ -1445,6 +1461,10 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
         flush_range(index ? second_frame : mapped,frame_bytes);
         if (sceVideoOutSubmitFlip(video,index,1,++serial)<0)
             halt("OpenNOW: flip failed");
+#ifdef OPENNOW_PS4
+        // raster = drawing the UI, present = copy to the frame buffer + flip submit, interval = frame to frame.
+        if(perfLog.load())perf.frame(begin,drawn,sceKernelGetProcessTime());
+#endif
     }
     (void)sceKernelDeleteEqueue(queue);
     (void)sceVideoOutClose(video);

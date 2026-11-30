@@ -29,6 +29,9 @@ using DrawScene = bool (*)(Canvas &) noexcept;
 void run(DrawScene draw, std::string_view ready_message) noexcept;
 
 void requestStop() noexcept;
+#ifdef OPENNOW_PS4
+void setPerfLog(bool enabled) noexcept;
+#endif
 #ifdef OPENNOW_HOST_PREVIEW
 using PreviewStep = void (*)(unsigned frame) noexcept;
 void runFrames(DrawScene draw, unsigned count, PreviewStep step, const char *directory, const char *finalPath,

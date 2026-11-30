@@ -201,6 +201,16 @@ void rejectLaunch(opennow::CloudView& view,const char* reason,const opennow::Gam
     view.launchError=true;view.current=game;
     std::snprintf(view.message,sizeof(view.message),"Not started: %s",reason);
 }
+#ifdef OPENNOW_PS4
+// Settings > Storage > Performance log. Remembered by a marker file beside the settings.
+bool perfLogWanted=false;
+void setPerfLog(bool enabled) noexcept {
+    perfLogWanted=enabled;ps5::demo::setPerfLog(enabled);
+    const char* marker=opennow_storage_file("ui-perf.on");
+    if(enabled){if(FILE* f=std::fopen(marker,"wb"))std::fclose(f);}
+    else std::remove(marker);
+}
+#endif
 void setArtwork(bool enabled) noexcept {
     pthread_mutex_lock(&viewMutex);const bool changed=artworkWanted!=enabled;artworkWanted=enabled;pthread_mutex_unlock(&viewMutex);
     if(changed&&artCache)artCache->setDiskEnabled(enabled);
@@ -650,9 +660,26 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     }
     PS5_PadData data{};
     unsigned pressed=0;
+#ifdef OPENNOW_PS4
+    // scePadRead returns every state since the last call (up to 64), so a press shorter than a
+    // frame (a quick touchpad click for End session) still counts.
+    static PS5_PadData states[64];
+    const int read=pad>=0?scePadRead(pad,states,64):-1;
+    if (read>0) {
+        for (int i=0;i<read;++i) {
+            if (!states[i].connected) {lastButtons=0;continue;}
+            pressed|=states[i].buttons & ~lastButtons; lastButtons=states[i].buttons;
+        }
+        data=states[read-1];
+        if (!data.connected) {lastButtons=0;pressed=0;data=PS5_PadData{};}
+    } else if (pad>=0 && read==0 && scePadReadState(pad,&data)==0 && data.connected) {
+        pressed=data.buttons & ~lastButtons; lastButtons=data.buttons;
+    } else {lastButtons=0;data=PS5_PadData{};}
+#else
     if (pad>=0 && scePadReadState(pad,&data)==0 && data.connected) {
         pressed=data.buttons & ~lastButtons; lastButtons=data.buttons;
     } else {lastButtons=0;data=PS5_PadData{};}
+#endif
     static opennow::View v;
     static opennow::CloudView cv,lv;
     bool streaming=false,inputReady=false,sessionOwned=false,streamFailed=false;
@@ -888,6 +915,11 @@ bool draw(ps5::demo::Canvas& c) noexcept {
                         const auto disk=artCache?artCache->diskStats():opennow::art::DiskStats{};
                         if(settingsRow==1&&(pressed&PS5_PAD_BUTTON_CROSS)&&artCache&&!disk.busy&&(!disk.available||disk.count))confirmClear=true;
                         if((pressed&PS5_PAD_BUTTON_LEFT)&&settingsRow==1)settingsContent=false;
+#ifdef OPENNOW_PS4
+                        if(settingsRow==2&&(pressed&PS5_PAD_BUTTON_RIGHT))setPerfLog(true);
+                        if(settingsRow==2&&(pressed&PS5_PAD_BUTTON_CROSS))setPerfLog(!perfLogWanted);
+                        if(settingsRow==2&&(pressed&PS5_PAD_BUTTON_LEFT)){if(perfLogWanted)setPerfLog(false);else settingsContent=false;}
+#endif
                     } else {
                         if(pressed&PS5_PAD_BUTTON_LEFT)settingsContent=false;
                         if((pressed&PS5_PAD_BUTTON_CROSS)&&settingsPane==SettingsPane::account&&settingsRow==0)confirmSignOut=true;
@@ -982,7 +1014,11 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     opennow::ui::render(c,{screen,shownSection,v,cv,lv,defaults,launch,choices,choiceCount,detailChoice,
         browserFor(shownSection).focus,searchInput,shownSearch,output,streaming,settingsPane,settingsContent,settingsRow,confirmSignOut,
         settings,artCache,++artFrame,keyboard,inputReady,draft,caps,acceptSettings(draft),adjusted,numberEdit,
-        numberEdit.open()&&acceptSettings(opennow::ui::applyEdit(numberEdit,draft)),disk,artworkWanted,confirmClear,proposal,confirmFixed,audio,detailAction,tile,&uiMotion,&network});
+        numberEdit.open()&&acceptSettings(opennow::ui::applyEdit(numberEdit,draft)),disk,artworkWanted,confirmClear,proposal,confirmFixed,audio,detailAction,tile,&uiMotion,&network
+#ifdef OPENNOW_PS4
+        ,perfLogWanted
+#endif
+        });
     return true;
 }
 #ifdef OPENNOW_HOST_PREVIEW
@@ -1174,6 +1210,9 @@ int main(int argc,char** argv) {
 #else
     storageError=opennow::appStorage::initialize();
     opennow::gpu::initialize();
+#ifdef OPENNOW_PS4
+    if(FILE* f=std::fopen(opennow_storage_file("ui-perf.on"),"rb")){std::fclose(f);perfLogWanted=true;ps5::demo::setPerfLog(true);}
+#endif
 #ifdef OPENNOW_PS4
     // The PS4 loads libSceNet for a homebrew title only on request: calling sceNetInit without it
     // ended v00.01 at once (0xa0020101 PRX_NOT_RESOLVED_FUNCTION). The kit's resolver uses the same id.

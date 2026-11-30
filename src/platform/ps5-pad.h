@@ -105,6 +105,7 @@ int scePadInit(void);
 int scePadOpen(int user_id, int type, int index, void *param);
 int scePadGetHandle(int user_id, int type, int index);
 int scePadReadState(int handle, PS5_PadData *data);
+int scePadRead(int handle, PS5_PadData *data, int count);
 int scePadSetLightBar(int handle, const PS5_PadColor* color);
 int scePadSetVibrationMode(int handle, int mode);
 int scePadSetVibration(int handle, const PS5_PadVibration* vib);

@@ -1089,7 +1089,14 @@ void cachePane(Canvas& c, const Model& m) {
     rowText(c,rowsX,y,84,"Clear cover art cache",canClear?(known?"Removes saved images only. You stay signed in and keep your settings.":"Removes any saved images, even while saving is off. You stay signed in."):
         d.busy?"Busy right now. Try again in a moment.":"Nothing saved to clear.");
     valuePill(c,rx,y+42,"Clear cache",true,canClear);
-    y+=88+20;
+    y+=88;
+#ifdef OPENNOW_PS4
+    rowFrame(c,m,rowsX,y,rowsW,84,m.settingsContent&&m.settingsRow==2);
+    rowText(c,rowsX,y,84,"Performance log","Writes frame times to /data/opennow/ui-perf.log. Leave off unless testing.");
+    toggle(c,m,1,rx,y+42,m.perfLog);
+    y+=88;
+#endif
+    y+=20;
     if(m.settings.cacheSaveError){std::snprintf(line,sizeof(line),"Couldn\xE2\x80\x99t save this choice on this PS4 \xC2\xB7 error %d",m.settings.cacheSaveError);dot(c,rowsX+30,y+12,coral);label(c,Face::bold,16,rowsX+46,y+12,line,coral);}
     else {dot(c,rowsX+30,y+12,mint);label(c,Face::bold,16,rowsX+46,y+12,"Saved on this PS4 \xC2\xB7 changes apply right away",muted);}
 }
@@ -1851,7 +1858,11 @@ unsigned settingsRows(SettingsPane pane) noexcept {
     switch(pane) {
     case SettingsPane::stream: return static_cast<unsigned>(StreamRow::count);
     case SettingsPane::controller: return static_cast<unsigned>(ControllerRow::count);
+#ifdef OPENNOW_PS4
+    case SettingsPane::cache: return 3;
+#else
     case SettingsPane::cache: return 2;
+#endif
     case SettingsPane::network: return 2;
     case SettingsPane::account: return 1;
     case SettingsPane::display: case SettingsPane::about: return 0;
