@@ -79,6 +79,7 @@ private:
     bool controlEndpoint(const cJSON*,char*,std::size_t) noexcept;
     Request request_;void* context_;
     void* discovery_[maxDiscoveryWorkers]{};unsigned discoveryCount_=0;
+    char lastNote_[384]{};
     TrustEndpoint trust_;
     CloudView view_{},library_{};Session session_{};
     NetworkView network_{};

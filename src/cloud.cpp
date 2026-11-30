@@ -16,6 +16,11 @@
 #include <algorithm>
 #include <atomic>
 #include <pthread.h>
+#ifdef OPENNOW_PS5
+extern "C" void opennow_network_note(const char*);
+#else
+static void opennow_network_note(const char*) {}
+#endif
 namespace opennow {
 namespace {
 const char* str(const cJSON* j,const char* k) {auto* v=cJSON_GetObjectItemCaseSensitive(j,k);return cJSON_IsString(v)?v->valuestring:"";}
@@ -308,7 +313,7 @@ bool parseCatalog(const Response& r,CloudView& out,char* cursor,std::size_t capa
     copy(parsed.message,parsed.count?"Choose a game and store":ownedOnly?"No games in your library":"No games found in this catalog page");out=parsed;return true;
 }
 void Cloud::fail(const char* text) noexcept {view_.state=CloudState::failed;std::snprintf(view_.message,sizeof(view_.message),"%s",text);}
-void Cloud::failLaunch(const char* text) noexcept {fail(text);view_.launchError=true;}
+void Cloud::failLaunch(const char* text) noexcept {char note[256];std::snprintf(note,sizeof(note),"CLOUD launch failed: %.200s",text);opennow_network_note(note);fail(text);view_.launchError=true;}
 void Cloud::clearSession() noexcept {
     secureErase(&session_,sizeof(session_));session_={};allocationSettings_={};controlBase_[0]=0;
     nextPoll_=resumeDeadline_=0;pollFailures_=resumePolls_=0;audioCapacity_=2;resumePending_=false;
@@ -776,6 +781,15 @@ bool Cloud::parseSession(const Response& r) noexcept {
             }
         }
         if(bestPort){copy(session_.mediaIp,bestIp);session_.mediaPort=bestPort;break;}
+    }
+    {
+        char note[384];int n=std::snprintf(note,sizeof(note),"CLOUD http=%ld code=%d state=%d step=%d queue=%d sig=%d media=%d conn:",r.status,number(requestStatus,"statusCode"),state,view_.setupStep,view_.queuePosition,static_cast<int>(session_.signalingSource),session_.mediaPort);
+        cJSON_ArrayForEach(conn,obj(sess,"connectionInfo")) {
+            if(n<0||static_cast<std::size_t>(n)>=sizeof(note)-48)break;
+            const char* path=str(conn,"resourcePath");const char* scheme=std::strstr(path,"://");
+            n+=std::snprintf(note+n,sizeof(note)-n," u%d/p%d/%d/%.8s",num(conn,"usage",-1),num(conn,"appLevelProtocol",-1),num(conn,"port",-1),scheme?std::string(path,std::min<std::size_t>(scheme-path,8)).c_str():(*path?"path":"-"));
+        }
+        if(std::strcmp(note,lastNote_)){copy(lastNote_,note);opennow_network_note(note);}
     }
     if(*session_.mediaIp&&session_.mediaPort>0) {
         // Display only the media host/port, never signaling URLs or session IDs.
