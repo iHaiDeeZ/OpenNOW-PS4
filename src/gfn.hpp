@@ -16,6 +16,8 @@ struct View {
     bool profileVerified = false;
     bool sessionSaved = false;
     bool canSignOut = false;
+    char displayName[64]{};   // userinfo preferred_username, else the email's local part
+    char tier[32]{};          // membership tier, filled by the app after the catalog loads
 };
 struct Response {
     long status = 0;

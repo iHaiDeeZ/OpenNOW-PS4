@@ -66,6 +66,8 @@ using ps5::demo::Canvas;
 opennow::View published;
 opennow::CloudView publishedCloud;
 opennow::CloudView publishedLibrary;
+// Recent tab: always a loaded "catalog" (empty or not); the worker updates it on each launch.
+opennow::CloudView publishedRecent=[]{opennow::CloudView v;v.state=CloudState::catalog;v.revision=1;return v;}();
 PS5_PadData publishedPad{};
 #ifndef OPENNOW_HOST_PREVIEW
 opennow::Media media;
@@ -101,14 +103,15 @@ bool backHeld=false;
 bool padConnected=false;
 char pendingSearch[128]{};
 char shownSearch[128]{};
-struct Request { int index=-1; int source=-1; int direction=1; bool hasSettings=false; opennow::StreamSettings settings{}; char region[opennow::regionNameSize]{}; unsigned regionRequest=0; };
+// source: 0 Store, 1 Library, 2 Recent (launched from `game`, not by index: the list reorders on launch).
+struct Request { int index=-1; int source=-1; int direction=1; bool hasSettings=false; opennow::StreamSettings settings{}; char region[opennow::regionNameSize]{}; unsigned regionRequest=0; opennow::Game game{}; };
 Request pendingRequest;
 char pendingRegion[opennow::regionNameSize]{};
 bool regionPending=false;
 unsigned regionSequence=0;
 unsigned supersededRegion=0; // Protected by viewMutex, like the command payload.
 struct Browser { unsigned focus=0; unsigned revision=~0U; int target=0; int pending=-1; char id[96]{}; };
-Browser browsers[2];
+Browser browsers[3]; // Library, Store, Recent
 Section section=Section::library;
 bool detailOpen=false;
 Section detailSection=Section::library;
@@ -211,6 +214,73 @@ void setPerfLog(bool enabled) noexcept {
     else std::remove(marker);
 }
 #endif
+#ifdef OPENNOW_PS4
+// Settings > Input & controllers > End session shortcut: any set of buttons held together
+// ends the session while streaming. Stored as a 32-bit mask in end-shortcut.bin.
+constexpr unsigned defaultEndShortcut=PS5_PAD_BUTTON_L1|PS5_PAD_BUTTON_L2|PS5_PAD_BUTTON_L3|PS5_PAD_BUTTON_R1|PS5_PAD_BUTTON_R2|PS5_PAD_BUTTON_R3;
+unsigned endShortcut=defaultEndShortcut;
+int shortcutRecording=0;          // 0 off, 1 waiting for every button up, 2 capturing
+unsigned shortcutCapture=0;
+char shortcutNote[96]{};
+void saveEndShortcut(unsigned mask) noexcept {
+    endShortcut=mask;
+    if(FILE* f=std::fopen(opennow_storage_file("end-shortcut.bin"),"wb")){std::fwrite(&mask,sizeof(mask),1,f);std::fclose(f);}
+}
+void loadEndShortcut() noexcept {
+    unsigned mask=0;
+    if(FILE* f=std::fopen(opennow_storage_file("end-shortcut.bin"),"rb")){if(std::fread(&mask,sizeof(mask),1,f)==1&&__builtin_popcount(mask)>=2)endShortcut=mask;std::fclose(f);}
+}
+#endif
+// Recent tab: the games last launched from this app, newest first, de-duplicated by id+store.
+// recent.bin = "ONR1", record size, count, then raw Game records; written to a temp file, then renamed.
+constexpr char recentMagic[4]={'O','N','R','1'};
+bool recentEntry(const opennow::Game& g) noexcept {
+    const auto ended=[](const char* s,std::size_t n){return std::memchr(s,0,n)!=nullptr;};
+    return ended(g.id,sizeof(g.id))&&ended(g.title,sizeof(g.title))&&ended(g.store,sizeof(g.store))&&
+           ended(g.art,sizeof(g.art))&&ended(g.hero,sizeof(g.hero))&&*g.id&&*g.store;
+}
+void saveRecent(const opennow::Game* games,unsigned count) noexcept {
+    const char* path=opennow_storage_file("recent.bin");
+    if(!*path)return;
+    char temporary[352];std::snprintf(temporary,sizeof(temporary),"%s.tmp",path);
+    FILE* f=std::fopen(temporary,"wb");
+    if(!f)return;
+    const std::uint32_t header[2]={static_cast<std::uint32_t>(sizeof(opennow::Game)),count};
+    bool ok=std::fwrite(recentMagic,sizeof(recentMagic),1,f)==1&&std::fwrite(header,sizeof(header),1,f)==1&&
+            (!count||std::fwrite(games,sizeof(opennow::Game),count,f)==count);
+    ok=std::fclose(f)==0&&ok;
+    if(!ok||opennow::accountFile::rename(temporary,path)!=0)opennow::accountFile::remove(temporary);
+}
+void loadRecent() noexcept {
+    opennow::CloudView view;view.state=CloudState::catalog;view.revision=1;
+    if(FILE* f=std::fopen(opennow_storage_file("recent.bin"),"rb")) {
+        char magic[sizeof(recentMagic)];std::uint32_t header[2]{};
+        if(std::fread(magic,sizeof(magic),1,f)==1&&!std::memcmp(magic,recentMagic,sizeof(magic))&&std::fread(header,sizeof(header),1,f)==1&&
+           header[0]==sizeof(opennow::Game)&&header[1]<=opennow::ui::recentCapacity)
+            for(unsigned i=0;i<header[1];++i){opennow::Game g;if(std::fread(&g,sizeof(g),1,f)!=1)break;if(recentEntry(g))view.games[view.count++]=g;}
+        std::fclose(f);
+    }
+    pthread_mutex_lock(&viewMutex);publishedRecent=view;pthread_mutex_unlock(&viewMutex);
+}
+// Worker thread: called once a launch has produced a cloud session.
+void rememberRecent(const opennow::Game& game) noexcept {
+    if(!recentEntry(game))return;
+    constexpr unsigned capacity=opennow::ui::recentCapacity;
+    opennow::Game games[capacity];
+    pthread_mutex_lock(&viewMutex);
+    auto& view=publishedRecent;
+    unsigned last=view.count<capacity?view.count:capacity-1;
+    bool found=false;
+    for(unsigned i=0;i<view.count;++i)if(!std::strcmp(view.games[i].id,game.id)&&!std::strcmp(view.games[i].store,game.store)){last=i;found=true;break;}
+    for(unsigned i=last;i>0;--i)view.games[i]=view.games[i-1];
+    view.games[0]=game;
+    if(!found&&view.count<capacity)++view.count;
+    view.state=CloudState::catalog;++view.revision;
+    const unsigned count=view.count;
+    std::copy(view.games,view.games+count,games);
+    pthread_mutex_unlock(&viewMutex);
+    saveRecent(games,count);
+}
 void setArtwork(bool enabled) noexcept {
     pthread_mutex_lock(&viewMutex);const bool changed=artworkWanted!=enabled;artworkWanted=enabled;pthread_mutex_unlock(&viewMutex);
     if(changed&&artCache)artCache->setDiskEnabled(enabled);
@@ -266,7 +336,7 @@ bool launchTile() noexcept {return true;}
 void beginTile(Section s,unsigned focus) noexcept {
     opennow::ui::HomeTile next;
     pthread_mutex_lock(&viewMutex);
-    const auto& view=s==Section::library?publishedLibrary:publishedCloud;
+    const auto& view=opennow::ui::catalogFor(s,publishedCloud,publishedLibrary,publishedRecent);
     const bool found=focus<view.count;
     if(found)next.game=view.games[focus];
     pthread_mutex_unlock(&viewMutex);
@@ -279,8 +349,11 @@ void beginTile(Section s,unsigned focus) noexcept {
     next.stage=opennow::ui::HomeTile::Stage::done;next.message="Couldn\xE2\x80\x99t start the tile writer. Try again.";
     publishTile(next);
 }
+char accountTier[32]{};
 void publish(const opennow::View& v) {
-    pthread_mutex_lock(&viewMutex); published=v; pthread_mutex_unlock(&viewMutex);
+    pthread_mutex_lock(&viewMutex); published=v;
+    if(published.state==State::authenticated)std::snprintf(published.tier,sizeof(published.tier),"%s",accountTier);
+    pthread_mutex_unlock(&viewMutex);
 }
 void* worker(void*) {
     if (storageError!=0) {
@@ -360,6 +433,8 @@ void* worker(void*) {
     };
     char rejected[128]{};
     opennow::Game rejectedGame{};
+    // Recent tab: a launch counts once it produced a cloud session (a refused launch has none).
+    const auto noteLaunch=[&]{if(*cloud.session().id&&!cloud.view().launchError)rememberRecent(cloud.view().current);};
     pthread_mutex_lock(&viewMutex);publishedDefaults=store.defaults;publishedSettings=store.info;pthread_mutex_unlock(&viewMutex);
     unsigned publishTick=0;
     for (;;) {
@@ -427,6 +502,7 @@ void* worker(void*) {
                 std::snprintf(publishedCloud.message,sizeof(publishedCloud.message),"Looking up forwarded game...");
                 pthread_mutex_unlock(&viewMutex);
                 cloud.launchId(launchArgs.appId,launchArgs.store,login.cloudToken(),id,now/1000000,launchSettings,audioChannels);
+                noteLaunch();
                 streamAttempted=false;
             }
             if(!catalogLoaded&&!forwardLaunchMode.load()) {
@@ -436,6 +512,7 @@ void* worker(void*) {
                 pthread_mutex_lock(&viewMutex);publishedLibrary=cloud.library();pthread_mutex_unlock(&viewMutex);
                 cloud.load(login.cloudToken(),id,"");
                 catalogLoaded=true;
+                if(!*accountTier&&cloud.membership(login.cloudToken(),id,login.userId(),accountTier,sizeof(accountTier)))publish(login.view());
                 if(!skipCatalogRecovery)recoverSession(now/1000000,true);
                 skipCatalogRecovery=false;
             }
@@ -443,14 +520,15 @@ void* worker(void*) {
             if(action==5&&!*cloud.session().id&&request.index>=0&&!chosen) {
                 streamFailure[0]=0;
                 const auto& list=request.source==1?cloud.library():cloud.view();
-                rejectedGame=static_cast<unsigned>(request.index)<list.count?list.games[request.index]:opennow::Game{};
+                rejectedGame=request.source==2?request.game:static_cast<unsigned>(request.index)<list.count?list.games[request.index]:opennow::Game{};
                 std::snprintf(rejected,sizeof(rejected),"%s",opennow::ui::settingsProblem(request.settings,opennow::gpu::settingsAvailable(request.settings)));
                 pthread_mutex_lock(&viewMutex);publishedLaunch=request.settings;pthread_mutex_unlock(&viewMutex);
             }
             if(action==5&&chosen&&!*cloud.session().id&&cloud.recoveryRequired()&&request.index>=0) {
                 rejected[0]=0;
                 const auto& entries=request.source==1?cloud.library():cloud.view();
-                if(static_cast<unsigned>(request.index)<entries.count)recoverSession(now/1000000,false,&entries.games[request.index]);
+                if(request.source==2)recoverSession(now/1000000,false,&request.game);
+                else if(static_cast<unsigned>(request.index)<entries.count)recoverSession(now/1000000,false,&entries.games[request.index]);
             }
             const bool idle=!*cloud.session().id;
             if(action==20) {
@@ -472,8 +550,10 @@ void* worker(void*) {
                     pthread_mutex_unlock(&viewMutex);
                     const unsigned audioChannels=opennow::audio::requestedChannels(launchSettings.audio_mode,audioCapacity);
                     pthread_mutex_lock(&viewMutex);publishedAudio={audioCapacity,audioChannels,0,false};pthread_mutex_unlock(&viewMutex);
-                    cloud.launchEntry(request.source==1?CatalogSource::library:CatalogSource::browse,static_cast<unsigned>(request.index),
+                    if(request.source==2)cloud.launchGame(request.game,login.cloudToken(),id,now/1000000,launchSettings,audioChannels);
+                    else cloud.launchEntry(request.source==1?CatalogSource::library:CatalogSource::browse,static_cast<unsigned>(request.index),
                                       login.cloudToken(),id,now/1000000,launchSettings,audioChannels);
+                    noteLaunch();
                     streamAttempted=false;
             }
             if((action==6||action==7)&&idle){streamFailure[0]=0;cloud.loadPage(CatalogSource::browse,request.index>0?static_cast<unsigned>(request.index):0,login.cloudToken(),id,request.direction);}
@@ -578,7 +658,7 @@ void* worker(void*) {
     }
 }
 
-Browser& browserFor(Section s) noexcept {return browsers[s==Section::library?0:1];}
+Browser& browserFor(Section s) noexcept {return browsers[s==Section::library?0:s==Section::recent?2:1];}
 void syncBrowser(Section s,const opennow::CloudView& view) noexcept {
     Browser& b=browserFor(s);
     if(view.revision!=b.revision) {
@@ -594,12 +674,17 @@ void syncBrowser(Section s,const opennow::CloudView& view) noexcept {
     if(view.count)std::snprintf(b.id,sizeof(b.id),"%s",view.games[b.focus].id);
 }
 void requestPage(Section s,unsigned page,int target,int direction=1) noexcept {
+    if(s==Section::recent)return; // Kept locally; nothing to fetch.
     Browser& b=browserFor(s);
     b.target=target;b.pending=static_cast<int>(page);
     submit(s==Section::library?12:7,{static_cast<int>(page),-1,direction});
 }
-void launchFocused(Section s,const opennow::StreamSettings& settings) noexcept {
-    lastLaunch={static_cast<int>(browserFor(s).focus),s==Section::library?1:0,1,true,settings};
+void launchFocused(Section s,const opennow::CloudView& view,const opennow::StreamSettings& settings) noexcept {
+    const unsigned focus=browserFor(s).focus;
+    Request next{static_cast<int>(focus),s==Section::library?1:s==Section::recent?2:0,1,true,settings};
+    if(focus<view.count)next.game=view.games[focus];
+    if(s==Section::recent&&!*next.game.id)return;
+    lastLaunch=next;
     hasLastLaunch=true;
     submit(5,lastLaunch);
     detailOpen=false;
@@ -668,6 +753,10 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     unsigned pressed=0;
     bool endCombo=false;
 #ifdef OPENNOW_PS4
+    unsigned heldUnion=0;bool shortcutEdge=false;
+    const unsigned shortcut=endShortcut;
+#endif
+#ifdef OPENNOW_PS4
     // scePadRead returns every state since the last call (up to 64), so a press shorter than a
     // frame (a quick touchpad click for End session) still counts.
     static PS5_PadData states[64];
@@ -677,14 +766,30 @@ bool draw(ps5::demo::Canvas& c) noexcept {
         for (int i=0;i<read;++i) {
             if (!states[i].connected) {lastButtons=0;continue;}
             endCombo|=(states[i].buttons&endButtons)==endButtons&&(lastButtons&endButtons)!=endButtons;
+            heldUnion|=states[i].buttons;
+            shortcutEdge|=shortcut&&(states[i].buttons&shortcut)==shortcut&&(lastButtons&shortcut)!=shortcut;
             pressed|=states[i].buttons & ~lastButtons; lastButtons=states[i].buttons;
         }
         data=states[read-1];
         if (!data.connected) {lastButtons=0;pressed=0;data=PS5_PadData{};}
     } else if (pad>=0 && read==0 && scePadReadState(pad,&data)==0 && data.connected) {
         endCombo=(data.buttons&endButtons)==endButtons&&(lastButtons&endButtons)!=endButtons;
+        heldUnion=data.buttons;
+        shortcutEdge=shortcut&&(data.buttons&shortcut)==shortcut&&(lastButtons&shortcut)!=shortcut;
         pressed=data.buttons & ~lastButtons; lastButtons=data.buttons;
     } else {lastButtons=0;data=PS5_PadData{};}
+    if(shortcutRecording) {
+        if(shortcutRecording==1&&!data.buttons&&!heldUnion){shortcutRecording=2;shortcutCapture=0;}
+        else if(shortcutRecording==2) {
+            shortcutCapture|=heldUnion;
+            if(!data.buttons&&shortcutCapture) {
+                shortcutRecording=0;
+                if(__builtin_popcount(shortcutCapture)>=2){saveEndShortcut(shortcutCapture);std::snprintf(shortcutNote,sizeof(shortcutNote),"Saved.");}
+                else std::snprintf(shortcutNote,sizeof(shortcutNote),"Use at least two buttons. The shortcut was not changed.");
+            }
+        }
+        pressed=0;endCombo=false;shortcutEdge=false;
+    }
 #else
     if (pad>=0 && scePadReadState(pad,&data)==0 && data.connected) {
         endCombo=(data.buttons&PS5_PAD_BUTTON_OPTIONS)&&(data.buttons&~lastButtons&PS5_PAD_BUTTON_TOUCH_PAD);
@@ -692,7 +797,7 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     } else {lastButtons=0;data=PS5_PadData{};}
 #endif
     static opennow::View v;
-    static opennow::CloudView cv,lv;
+    static opennow::CloudView cv,lv,rv;
     bool streaming=false,inputReady=false,sessionOwned=false,streamFailed=false;
     opennow::RumbleNotice rumbleNotice;
     std::uint64_t rumbleSession=0;
@@ -705,7 +810,7 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     tile=publishedTile;
     std::snprintf(tileStep,sizeof(tileStep),"%s",tile.step);
     tile.step=tileStep;
-    v=published;cv=publishedCloud;lv=publishedLibrary;streaming=publishedStream;inputReady=publishedInputReady;sessionOwned=publishedSession;
+    v=published;cv=publishedCloud;lv=publishedLibrary;rv=publishedRecent;streaming=publishedStream;inputReady=publishedInputReady;sessionOwned=publishedSession;
     streamFailed=publishedStreamFailure;defaults=publishedDefaults;launch=publishedLaunch;settings=publishedSettings;audio=publishedAudio;
     network=publishedNetwork;
     cancelledRegion=supersededRegion;
@@ -727,6 +832,7 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     if(artCache)artCache->setPaused(streaming||sessionOwned||cv.state==CloudState::starting||cv.state==CloudState::queued||cv.state==CloudState::ready);
     syncBrowser(Section::library,lv);
     syncBrowser(Section::browse,cv);
+    syncBrowser(Section::recent,rv);
     if(v.state!=State::authenticated||streaming||sessionOwned){searchInput.open=false;detailOpen=false;confirmSignOut=false;}
     const bool typing=keyboard.open, pointing=launcher.active;
     const bool padLost=padConnected&&!data.connected;
@@ -794,7 +900,7 @@ bool draw(ps5::demo::Canvas& c) noexcept {
         if(((wanted^sentMouse)&bit)&&inputQueue.button(b,(wanted&bit)!=0))sentMouse^=bit;
     }
     pthread_mutex_lock(&viewMutex);publishedPad=gamePad;pthread_mutex_unlock(&viewMutex);
-    const auto screenNow=[&]{return opennow::ui::screenFor({v,cv,lv,section,streaming,sessionOwned,streamFailed,searchInput.open,detailOpen});};
+    const auto screenNow=[&]{return opennow::ui::screenFor({v,cv,lv,section,streaming,sessionOwned,streamFailed,searchInput.open,detailOpen,&rv});};
     Screen screen=screenNow();
     if(forwardLaunchMode.load()&&!streaming&&(pressed&PS5_PAD_BUTTON_CIRCLE)) {
         if(activeHttp)activeHttp->cancelled.store(true);
@@ -855,7 +961,11 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     if(!streaming&&(pressed&PS5_PAD_BUTTON_CIRCLE)&&activeHttp) {
         activeHttp->cancelled.store(true);submit(10,{});pressed=0;
     } else if (v.state==State::authenticated&&(streaming||sessionOwned||cv.state==CloudState::starting||cv.state==CloudState::queued||
-        cv.state==CloudState::ready||cv.state==CloudState::failed)&&endCombo && activeHttp) {
+        cv.state==CloudState::ready||cv.state==CloudState::failed)&&(endCombo
+#ifdef OPENNOW_PS4
+        ||(streaming&&shortcutEdge)
+#endif
+        ) && activeHttp) {
         activeHttp->cancelled.store(true);submit(2,{});pressed&=~PS5_PAD_BUTTON_TOUCH_PAD;
     } else if (!streaming && (pressed&PS5_PAD_BUTTON_CROSS) && v.state!=State::waiting && v.state!=State::requesting && v.state!=State::authenticated) submit(1,{});
     if(v.state==State::authenticated&&!streaming&&!sessionOwned&&pressed) {
@@ -866,7 +976,7 @@ bool draw(ps5::demo::Canvas& c) noexcept {
             if((pressed&PS5_PAD_BUTTON_CROSS)&&hasLastLaunch)submit(5,lastLaunch);
             else if(pressed&PS5_PAD_BUTTON_CROSS)submit(15,{});
         } else if(screen==Screen::detail) {
-            const auto& view=opennow::ui::catalogFor(detailSection,cv,lv);
+            const auto& view=opennow::ui::catalogFor(detailSection,cv,lv,rv);
             Browser& b=browserFor(detailSection);
             if((pressed&PS5_PAD_BUTTON_UP)&&detailChoice>0)--detailChoice;
             if((pressed&PS5_PAD_BUTTON_DOWN)&&detailChoice+1<choiceCount)++detailChoice;
@@ -878,14 +988,14 @@ bool draw(ps5::demo::Canvas& c) noexcept {
                 else if((pressed&PS5_PAD_BUTTON_RIGHT)&&i+1<siblingCount)b.focus=siblings[i+1];
                 break;
             }
-            if(pressed&PS5_PAD_BUTTON_CROSS)launchFocused(detailSection,choices[detailChoice]);
+            if(pressed&PS5_PAD_BUTTON_CROSS)launchFocused(detailSection,view,choices[detailChoice]);
             else if((pressed&PS5_PAD_BUTTON_TRIANGLE)&&detailAction&&!tileRunning.load())beginTile(detailSection,b.focus);
         } else if(topLevel) {
             if((pressed&(PS5_PAD_BUTTON_L1|PS5_PAD_BUTTON_R1))&&!settingsContent) {
                 const int next=static_cast<int>(section)+((pressed&PS5_PAD_BUTTON_R1)?1:-1);
-                section=static_cast<Section>(std::clamp(next,0,2));
+                section=static_cast<Section>(std::clamp(next,0,static_cast<int>(Section::settings)));
                 if(section!=Section::settings) {
-                    const auto& view=opennow::ui::catalogFor(section,cv,lv);
+                    const auto& view=opennow::ui::catalogFor(section,cv,lv,rv);
                     if(view.state==CloudState::idle&&!view.count)requestPage(section,0,1);
                 }
             } else if(screen==Screen::settings) {
@@ -905,6 +1015,12 @@ bool draw(ps5::demo::Canvas& c) noexcept {
                         const int direction=(pressed&PS5_PAD_BUTTON_RIGHT)?1:(pressed&PS5_PAD_BUTTON_LEFT)?-1:0;
                         if(direction)draft=opennow::ui::stepController(draft,row,direction);
                         if((pressed&PS5_PAD_BUTTON_CROSS)&&row==ControllerRow::persistGameSettings)draft.persist_game_settings=!draft.persist_game_settings;
+#ifdef OPENNOW_PS4
+                        if(row==ControllerRow::count) {
+                            if(pressed&PS5_PAD_BUTTON_CROSS){shortcutRecording=1;shortcutNote[0]=0;pressed=0;}
+                            else if(pressed&PS5_PAD_BUTTON_TRIANGLE){saveEndShortcut(defaultEndShortcut);std::snprintf(shortcutNote,sizeof(shortcutNote),"Back to L1 + L2 + L3 + R1 + R2 + R3.");pressed=0;}
+                        }
+#endif
                         draftCommands(pressed);
                     } else if(settingsPane==SettingsPane::network) {
                         if(settingsRow==0&&(pressed&(PS5_PAD_BUTTON_LEFT|PS5_PAD_BUTTON_RIGHT|PS5_PAD_BUTTON_CROSS))) {
@@ -937,7 +1053,7 @@ bool draw(ps5::demo::Canvas& c) noexcept {
                     }
                 }
             } else {
-                const auto& view=opennow::ui::catalogFor(section,cv,lv);
+                const auto& view=opennow::ui::catalogFor(section,cv,lv,rv);
                 Browser& b=browserFor(section);
                 const unsigned columns=opennow::ui::gridColumns(section);
                 if(view.state==CloudState::catalog&&view.count) {
@@ -992,6 +1108,7 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     }
 #endif
     static opennow::CloudView previousCloud,previousLibrary;
+    static unsigned previousRecent=~0U;
     static opennow::View previous;
     static opennow::StreamSettings previousDefaults,previousLaunch;
     static unsigned previousArt=~0U,previousTile=~0U;
@@ -1007,12 +1124,12 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     const bool diskSame=!diskShown||(disk.enabled==previousDisk.enabled&&disk.available==previousDisk.available&&disk.busy==previousDisk.busy&&
                                      disk.bytes==previousDisk.bytes&&disk.count==previousDisk.count&&disk.error==previousDisk.error);
     if(!first&&!input&&!uiMotion.animating()&&artGeneration==previousArt&&std::memcmp(&previous,&v,sizeof(v))==0&&
-       std::memcmp(&previousCloud,&cv,sizeof(cv))==0&&std::memcmp(&previousLibrary,&lv,sizeof(lv))==0&&
+       std::memcmp(&previousCloud,&cv,sizeof(cv))==0&&std::memcmp(&previousLibrary,&lv,sizeof(lv))==0&&previousRecent==rv.revision&&
        previousDefaults==defaults&&previousLaunch==launch&&std::memcmp(&previousSettings,&settings,sizeof(settings))==0&&previousAudio==audio&&
        previousReady==inputReady&&previousKeyboard==keyboard.open&&diskSame&&previousTile==tile.revision&&
        std::memcmp(&previousNetwork,&network,sizeof(network))==0)
         return false;
-    first=false;previous=v;previousCloud=cv;previousLibrary=lv;previousDefaults=defaults;previousLaunch=launch;previousDisk=disk;
+    first=false;previous=v;previousCloud=cv;previousLibrary=lv;previousRecent=rv.revision;previousDefaults=defaults;previousLaunch=launch;previousDisk=disk;
     previousSettings=settings;previousAudio=audio;previousArt=artGeneration;previousTile=tile.revision;previousReady=inputReady;previousKeyboard=keyboard.open;
     previousNetwork=network;
 #ifndef OPENNOW_HOST_PREVIEW
@@ -1022,12 +1139,12 @@ bool draw(ps5::demo::Canvas& c) noexcept {
 #endif
     const Section shownSection=screen==Screen::detail?detailSection:section;
     uiMotion.advance(now);
-    opennow::ui::render(c,{screen,shownSection,v,cv,lv,defaults,launch,choices,choiceCount,detailChoice,
+    opennow::ui::render(c,{screen,shownSection,v,cv,lv,rv,defaults,launch,choices,choiceCount,detailChoice,
         browserFor(shownSection).focus,searchInput,shownSearch,output,streaming,settingsPane,settingsContent,settingsRow,confirmSignOut,
         settings,artCache,++artFrame,keyboard,inputReady,draft,caps,acceptSettings(draft),adjusted,numberEdit,
         numberEdit.open()&&acceptSettings(opennow::ui::applyEdit(numberEdit,draft)),disk,artworkWanted,confirmClear,proposal,confirmFixed,audio,detailAction,tile,&uiMotion,&network
 #ifdef OPENNOW_PS4
-        ,perfLogWanted
+        ,perfLogWanted,endShortcut,shortcutRecording,shortcutNote
 #endif
         });
     return true;
@@ -1114,6 +1231,9 @@ int main(int argc,char** argv) {
         publishedLibrary.state=CloudState::failed;publishedLibrary.hasNext=true;
         std::snprintf(publishedLibrary.message,sizeof(publishedLibrary.message),"Library request failed (HTTP 502, preview fixture)");
         browsers[0].focus=5;browsers[0].pending=1;
+    } else if(name=="recent"||name=="recent-empty") {
+        section=Section::recent;
+        if(name=="recent"){for(unsigned i=0;i<4;++i)publishedRecent.games[i]=publishedLibrary.games[3-i];publishedRecent.count=4;browsers[2].focus=1;}
     } else if(name=="browse"||name=="browse-row2"||name=="browse-long") {
         section=Section::browse;
         browsers[1].focus=name=="browse"?1:8;
@@ -1197,11 +1317,11 @@ int main(int argc,char** argv) {
         publishedCloud.state=CloudState::failed;publishedCloud.launchError=true;
         std::snprintf(publishedCloud.message,sizeof(publishedCloud.message),"INTERNAL_ERROR_STATUS (statusCode 4, preview fixture)");
     }
-    browsers[0].revision=publishedLibrary.revision;browsers[1].revision=publishedCloud.revision;
+    browsers[0].revision=publishedLibrary.revision;browsers[1].revision=publishedCloud.revision;browsers[2].revision=publishedRecent.revision;
     static opennow::art::Cache cache(previewFetch,nullptr,"build/preview-cache");
     artCache=&cache;
     if(name=="settings-cache-off"){artworkWanted=false;cache.setDiskEnabled(false);}
-    const auto& primed=section==Section::browse?publishedCloud:publishedLibrary;
+    const auto& primed=opennow::ui::catalogFor(section==Section::settings?Section::library:section,publishedCloud,publishedLibrary,publishedRecent);
     for(unsigned i=0;i<primed.count;++i) {
         cache.want(primed.games[i].art,opennow::art::Kind::tile,1);
         cache.want(primed.games[i].hero,opennow::art::Kind::hero,1);
@@ -1220,9 +1340,11 @@ int main(int argc,char** argv) {
     return 0;
 #else
     storageError=opennow::appStorage::initialize();
+    if(!storageError)loadRecent();
     opennow::gpu::initialize();
 #ifdef OPENNOW_PS4
     if(FILE* f=std::fopen(opennow_storage_file("ui-perf.on"),"rb")){std::fclose(f);perfLogWanted=true;ps5::demo::setPerfLog(true);}
+    loadEndShortcut();
 #endif
 #ifdef OPENNOW_PS4
     // The PS4 loads libSceNet for a homebrew title only on request: calling sceNetInit without it

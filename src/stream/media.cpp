@@ -4,6 +4,7 @@
 #include "native/gpu_presenter.hpp"
 #include "native/hevc_headers.hpp"
 #include "video_geometry.hpp"
+#include "../app_storage.h"
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
@@ -91,8 +92,15 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  if(!settings_.hardware())pixels_=static_cast<std::uint32_t*>(std::calloc(1920*1080,4));
 #ifdef OPENNOW_PS4
  ps4Hardware_=false;
- if(wantHardware) {
+ // Crash guard: the marker stays only if a hardware start never came back.
+ const char* hardwareMark=opennow_storage_file("hwdec.try");
+ bool previousCrash=false;
+ if(FILE* f=std::fopen(hardwareMark,"rb")){std::fclose(f);previousCrash=true;std::remove(hardwareMark);}
+ if(wantHardware&&previousCrash)opennow_media_note("HWDEC skipped: the last hardware start did not finish; software decoding (try again next stream)");
+ if(wantHardware&&!previousCrash) {
+  if(FILE* f=std::fopen(hardwareMark,"wb"))std::fclose(f);
   const bool opened=ps4Decoder_.open(static_cast<unsigned>(settings_.width),static_cast<unsigned>(settings_.height),static_cast<unsigned>(settings_.fps));
+  std::remove(hardwareMark);
   char note[120];std::snprintf(note,sizeof(note),"HWDEC %s (error %x); %s decoding",opened?"ready":"unavailable",ps4Decoder_.error(),opened?"hardware":"software");opennow_media_note(note);
   ps4Hardware_=opened;
  }

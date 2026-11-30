@@ -336,6 +336,24 @@ bool Cloud::selectRegion(const char* name) noexcept {
     }
     return true;
 }
+bool Cloud::membership(const char* jwt,const char* device,const char* user,char* out,std::size_t capacity) noexcept {
+    if(!out||!capacity)return false;
+    out[0]=0;
+    if(!jwt||!*jwt||!user||!*user||!*vpc_)return false;
+    std::string url="https://mes.geforcenow.com/v4/subscriptions?serviceName=gfn_pc&languageCode=en_US&vpcId=";
+    const auto encode=[&](const char* value){for(const unsigned char* p=reinterpret_cast<const unsigned char*>(value);*p;++p){
+        if((*p>='A'&&*p<='Z')||(*p>='a'&&*p<='z')||(*p>='0'&&*p<='9')||*p=='-'||*p=='_'||*p=='.'||*p=='~')url+=static_cast<char>(*p);
+        else{char hex[4];std::snprintf(hex,sizeof(hex),"%%%02X",*p);url+=hex;}}};
+    encode(vpc_);url+="&userId=";encode(user);
+    const auto r=request_(context_,"GET",url.c_str(),nullptr,jwt,device);
+    if(r.error||r.status!=200)return false;
+    Json root(r);const char* tier=str(root.p,"membershipTier");
+    if(!*tier)return false;
+    // FREE -> Free, PERFORMANCE -> Performance; anything odd stays as sent.
+    std::size_t n=0;bool first=true;
+    for(const char* p=tier;*p&&n+1<capacity;++p,++n){char ch=*p;if(ch=='_')ch=' ';out[n]=first?ch:(ch>='A'&&ch<='Z'?static_cast<char>(ch+32):ch);first=ch==' ';}
+    out[n]=0;return n>0;
+}
 bool Cloud::refreshRegions(const char* jwt,const char* device) noexcept {
     if(*session_.id||view_.state==CloudState::starting||view_.state==CloudState::queued||view_.state==CloudState::ready)return false;
     allocationBase_[0]=0;
@@ -467,6 +485,10 @@ void Cloud::launchEntry(CatalogSource source,unsigned index,const char* jwt,cons
     if(entries.state!=CloudState::catalog||index>=entries.count)return;
     if(source==CatalogSource::browse)view_.selected=index;
     const Game game=entries.games[index];
+    start(game,jwt,device,now,settings,audioChannels);
+}
+void Cloud::launchGame(const Game& game,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels) noexcept {
+    if(!*game.id||!*game.store){failLaunch("This recent game has no saved identity");return;}
     start(game,jwt,device,now,settings,audioChannels);
 }
 void Cloud::launchId(const char* appId,const char* store,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels) noexcept {

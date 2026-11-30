@@ -39,7 +39,7 @@ target_compile_definitions(opennow_peer PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1 DISA
 target_include_directories(opennow_peer PRIVATE ${OPENNOW_DEPS}/include ${OPENNOW_ROOT}/vendor/libpeer/src
                            ${OPENNOW_ROOT}/src/vendor)
 
-set(OPENNOW_VERSION "00.12" CACHE STRING "App version")
+set(OPENNOW_VERSION "00.13" CACHE STRING "App version")
 add_executable(opennow ${OPENNOW_SOURCES})
 target_compile_definitions(opennow PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1)
 target_include_directories(opennow PRIVATE ${OPENNOW_DEPS}/include ${OPENNOW_ROOT}/vendor/libpeer/src

@@ -47,12 +47,16 @@ public:
     void launch(const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings={},unsigned audioChannels=2) noexcept;
     void launchEntry(CatalogSource source,unsigned index,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2) noexcept;
     void launchId(const char* appId,const char* store,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2) noexcept;
+    // A game remembered from an earlier launch (Recent tab); it need not be on a loaded catalog page.
+    void launchGame(const Game& game,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2) noexcept;
     void dismissLaunchError() noexcept;
     RecoveryResult recover(const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2,const Session* retained=nullptr,bool allowRetainedResume=true,const Game* requested=nullptr) noexcept;
     void tick(const char* jwt,const char* device,std::uint64_t now) noexcept;
     bool stop(const char* jwt,const char* device) noexcept;
     void reset() noexcept;
     bool selectRegion(const char* name) noexcept;
+    // "Free", "Performance", "Ultimate"...; empty when unknown. Needs a connected catalog.
+    bool membership(const char* jwt,const char* device,const char* user,char* out,std::size_t capacity) noexcept;
     bool refreshRegions(const char* jwt,const char* device) noexcept;
     const NetworkView& network() const noexcept {return network_;}
     const CloudView& view() const {return view_;}

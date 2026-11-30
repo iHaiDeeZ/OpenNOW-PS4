@@ -219,12 +219,18 @@ void hintRow(Canvas& c, const Hint* items, unsigned count, float x, float cy=hin
     for(unsigned i=0;i<count;++i)x+=drawHint(c,items[i],x,cy)+gap;
 }
 
-enum class NavIcon { library, store, settings };
+enum class NavIcon { library, recent, store, settings };
 void navIcon(Canvas& c, NavIcon icon, float cx, float cy, bool onLight) {
     switch(icon) {
     case NavIcon::library: {
         const Color tone=onLight?rgb(0x12638C):accent;
         for(int i=0;i<4;++i)c.roundRect(cx-11+(i%2)*12,cy-11+(i/2)*12,10,10,3,tone);
+        break;
+    }
+    case NavIcon::recent: {
+        const Color tone=onLight?rgb(0x5B3FB0):violet;
+        c.ring(cx,cy,12,3,tone);
+        c.line(cx,cy,cx,cy-7,3,tone);c.line(cx,cy,cx+6,cy+3,3,tone);
         break;
     }
     case NavIcon::store: {
@@ -247,7 +253,8 @@ void navIcon(Canvas& c, NavIcon icon, float cx, float cy, bool onLight) {
 void navPill(Canvas& c, const Model& m) {
     const Section section=m.section;
     struct Destination { NavIcon icon; const char* name; Section section; };
-    constexpr Destination items[]={{NavIcon::library,"Library",Section::library},{NavIcon::store,"Store",Section::browse},{NavIcon::settings,"Settings",Section::settings}};
+    constexpr Destination items[]={{NavIcon::library,"Library",Section::library},{NavIcon::recent,"Recent",Section::recent},
+        {NavIcon::store,"Store",Section::browse},{NavIcon::settings,"Settings",Section::settings}};
     float row=glyphWidth(Glyph::l1)+8+8+glyphWidth(Glyph::r1)+4*4;
     for(const auto& item:items)row+=item.section==section?30+10+textWidth(Face::black,17,item.name)+34:64;
     const float w=row+30, x=960-w/2, y=948, cy=y+36;
@@ -275,15 +282,19 @@ void navPill(Canvas& c, const Model& m) {
 void chrome(Canvas& c, const Model& m, string_view title, bool nav, const Hint* left, unsigned leftCount, const Hint* right, unsigned rightCount, bool bottom=true) {
     layer(c,1,0,0);
     const bool signedIn=m.login.state==State::authenticated;
-    const char* name=signedIn?"NVIDIA account":"Guest";
-    const char* tag=signedIn?nullptr:"SIGNED OUT";
+    const char* name=signedIn?(*m.login.displayName?m.login.displayName:"NVIDIA account"):"Guest";
+    char tierTag[32]{};
+    for(unsigned i=0;signedIn&&m.login.tier[i]&&i+1<sizeof(tierTag);++i)tierTag[i]=m.login.tier[i]>='a'&&m.login.tier[i]<='z'?static_cast<char>(m.login.tier[i]-32):m.login.tier[i];
+    const char* tag=signedIn?(*tierTag?tierTag:nullptr):"SIGNED OUT";
+    char initial[2]={signedIn?(*m.login.displayName?m.login.displayName[0]:'N'):'G',0};
+    if(initial[0]>='a'&&initial[0]<='z')initial[0]=static_cast<char>(initial[0]-32);
     float rowW=42+12+std::min(200.0f,textWidth(Face::extrabold,19,name));
     if(tag)rowW+=12+textWidth(Face::mono,13,tag,0.08f)+20;
     const float pw=std::min(460.0f,rowW+32);
     panel(c,64,36,pw,60,30,true);
     c.disc(64+10+21,66,21,violet);
     c.ring(64+10+21,66,20,2,face,178);
-    labelCenter(c,Face::black,18,64+10+21,66,signedIn?"N":"G",faceText);
+    labelCenter(c,Face::black,18,64+10+21,66,initial,faceText);
     float x=64+10+42+12;
     x+=fitted(c,Face::extrabold,19,x,66,name,200,face)+12;
     if(tag) {
@@ -539,7 +550,7 @@ void centeredMessage(Canvas& c, float cx, float cy, float width, const Message& 
     if(msg.secondary.text)actionButton(c,msg.secondary,x,y);
 }
 Message catalogMessage(const Model& m, char* buffer, std::size_t size) {
-    const auto& v=catalogFor(m.section,m.session,m.library);
+    const auto& v=catalogFor(m.section,m.session,m.library,m.recent);
     const bool library=m.section==Section::library;
     if(m.screen==Screen::catalogLoading)
         return {library?"Loading your library\xE2\x80\xA6":"Loading the live catalog\xE2\x80\xA6",
@@ -560,7 +571,7 @@ void gamePanel(Canvas& c, const Model& m, const CloudView& v, unsigned focus, bo
     const float x=1336, y=228, w=488, h=680, ix=x+37, iw=w-74;
     panel(c,x,y,w,h,40);
     if(!hasGame) {
-        eyebrow(c,ix,y+46,m.section==Section::library?"GeForce NOW library":"GeForce NOW catalog");
+        eyebrow(c,ix,y+46,m.section==Section::library?"GeForce NOW library":m.section==Section::recent?"Recently played":"GeForce NOW catalog");
         label(c,Face::black,40,ix,y+46+38,"Pick a game",face,-0.02f);
         return;
     }
@@ -634,6 +645,28 @@ void libraryScreen(Canvas& c, const Model& m) {
     } else centeredMessage(c,701,565,900,msg);
     gamePanel(c,m,v,focus,hasGames);
     catalogChrome(c,m,"Library",v,hasGames,msg);
+}
+// Games launched from this app on this PS4, newest first (main.cpp keeps and saves the list).
+void recentScreen(Canvas& c, const Model& m) {
+    const auto& v=m.recent;
+    const bool hasGames=m.screen==Screen::grid&&v.count;
+    const unsigned focus=hasGames?std::min(m.focus,v.count-1):0;
+    screenBackground(c,m,hasGames?&v.games[focus]:nullptr,rgb(0x2A2140));
+    pageLayer(c,m);
+    eyebrow(c,96,130,"Played on this PS4");
+    fitted(c,Face::black,40,96,166,"Recently played",900,face,-0.02f);
+    if(v.count) {
+        char text[64];
+        std::snprintf(text,sizeof(text),v.count==1?"%u recent game":"%u recent games",v.count);
+        upper(text);
+        labelRight(c,Face::mono,15,1824,156,text,muted,0.09f);
+    }
+    if(hasGames)posterGrid(c,m,v,focus,{99,232,172,269,916,gridColumns(Section::recent)});
+    else centeredMessage(c,701,565,900,{"No recent games","Games you play show up here.",{},{}});
+    gamePanel(c,m,v,focus,hasGames);
+    const Hint left[]={{Glyph::triangle,"Search"},closeAppHint};
+    const Hint right[]={{Glyph::cross,"Details"}};
+    chrome(c,m,"Recent",true,left,2,right,hasGames?1:0);
 }
 void storeStrip(Canvas& c, const CloudView& v, unsigned focus) {
     const Game& game=v.games[focus];
@@ -721,13 +754,13 @@ void factRow(Canvas& c, float x, float cy, float w, string_view key, string_view
     fitted(c,Face::extrabold,19,x+w-vw,cy,value,vw+1,valueColor);
 }
 void detail(Canvas& c, const Model& m) {
-    const auto& cv=catalogFor(m.section,m.session,m.library);
+    const auto& cv=catalogFor(m.section,m.session,m.library,m.recent);
     const unsigned focus=std::min(m.focus,cv.count-1);
     const Game& game=cv.games[focus];
     detailBackground(c,m,&game);
     pageLayer(c,m);
     char text[256];
-    std::snprintf(text,sizeof(text),"%s \xC2\xB7 %s",storeName(game.store),m.section==Section::library?"In your library":"From the catalog");
+    std::snprintf(text,sizeof(text),"%s \xC2\xB7 %s",storeName(game.store),m.section==Section::library?"In your library":m.section==Section::recent?"Recently played":"From the catalog");
     eyebrow(c,120,209,text,muted,15,860);
     float size=88;
     while(size>56&&drawWrapped(c,Face::black,size,0,0,size*1.02f,game.title,860,3,face,255,false)>2)size-=8;
@@ -1106,14 +1139,19 @@ void accountPane(Canvas& c, const Model& m) {
     rowFrame(c,m,rowsX,y,rowsW,cardH,false);
     const float ax=rowsX+22+38, cy=y+cardH/2;
     c.disc(ax,cy,38,violet);c.ring(ax,cy,37,3,face);
-    labelCenter(c,Face::black,32,ax,cy,"N",faceText);
+    char initial[2]={*m.login.displayName?m.login.displayName[0]:'N',0};
+    if(initial[0]>='a'&&initial[0]<='z')initial[0]=static_cast<char>(initial[0]-32);
+    labelCenter(c,Face::black,32,ax,cy,initial,faceText);
     const float tx=rowsX+22+76+20;
-    const float nw=label(c,Face::black,28,tx,cy-24,"NVIDIA account",face);
+    const float nw=label(c,Face::black,28,tx,cy-24,*m.login.displayName?m.login.displayName:"NVIDIA account",face);
     const char* tier=m.login.sessionSaved?"LOGIN SAVED":"NOT SAVED";
     const float bw=textWidth(Face::mono,13,tier,0.08f)+20;
     c.roundRect(tx+nw+12,cy-36,bw,24,10,m.login.sessionSaved?violet:yellow,41);
     label(c,Face::mono,13,tx+nw+22,cy-24,tier,m.login.sessionSaved?violet:yellow,0.08f);
-    label(c,Face::bold,17,tx,cy+6,"Signed in to GeForce NOW on this PS4",muted);
+    char signedLine[96];
+    if(*m.login.tier)std::snprintf(signedLine,sizeof(signedLine),"GeForce NOW %s \xC2\xB7 signed in on this PS4",m.login.tier);
+    else std::snprintf(signedLine,sizeof(signedLine),"Signed in to GeForce NOW on this PS4");
+    label(c,Face::bold,17,tx,cy+6,signedLine,muted);
     label(c,Face::semibold,14,tx,cy+30,m.login.sessionSaved?"Login saved on this PS4 and restored when OpenNOW starts.":"Signed in for now \xC2\xB7 the login couldn\xE2\x80\x99t be saved on this PS4.",m.login.sessionSaved?muted:yellow);
     y+=cardH+4;
     const bool focused=m.settingsContent;
@@ -1238,6 +1276,22 @@ void controllerPane(Canvas& c, const Model& m) {
     rowText(c,rowsX,y,h,"Persistent in-game settings","Keep in-game graphics settings between sessions. Only affects games that support it; applies to new sessions.",
         muted,draft.persist_game_settings!=saved.persist_game_settings,face,1000);
     toggle(c,m,1,rx,y+h/2,draft.persist_game_settings);
+#ifdef OPENNOW_PS4
+    y+=h+4;
+    const unsigned shortcutRow=static_cast<unsigned>(ControllerRow::count);
+    const bool focused=m.settingsContent&&m.settingsRow==shortcutRow;
+    rowFrame(c,m,rowsX,y,rowsW,h,focused);
+    const char* help=m.shortcutRecording==1?"Release every button\xE2\x80\xA6":m.shortcutRecording==2?"Now hold the new buttons together, then let go of all of them.":
+        *m.shortcutNote?m.shortcutNote:"Hold these together during a game to end the session. CROSS records new buttons, TRIANGLE restores the default.";
+    rowText(c,rowsX,y,h,"End session shortcut",help,m.shortcutRecording?coral:muted,false,face,760);
+    constexpr std::pair<unsigned,const char*> names[]={{0x0400,"L1"},{0x0100,"L2"},{0x0002,"L3"},{0x0800,"R1"},{0x0200,"R2"},{0x0004,"R3"},
+        {0x4000,"Cross"},{0x2000,"Circle"},{0x8000,"Square"},{0x1000,"Triangle"},{0x0010,"Up"},{0x0040,"Down"},{0x0080,"Left"},{0x0020,"Right"},
+        {0x0008,"Options"},{0x100000,"Touchpad"}};
+    char combo[160]{};std::size_t at=0;
+    for(const auto& [bit,name]:names)if(m.endShortcut&bit)at+=std::snprintf(combo+at,sizeof(combo)-at,"%s%s",at?" + ":"",name);
+    if(m.shortcutRecording)std::snprintf(combo,sizeof(combo),"Recording\xE2\x80\xA6");
+    valuePill(c,rx,y+h/2,*combo?combo:"Not set",false,true);
+#endif
 }
 
 enum class Sheet : std::uint32_t { signOut=1, clear, fixed, editor, tile, search };
@@ -1472,7 +1526,8 @@ void settings(Canvas& c, const Model& m) {
         left[l++]={Glyph::square,"Revert"};
         right[r++]={Glyph::options,"Save",Glyph::none,nullptr,canSave?mint:muted};
         if(m.pane==SettingsPane::controller)
-            right[r++]=m.settingsRow<static_cast<unsigned>(ControllerRow::persistGameSettings)?Hint{Glyph::dpad,"Adjust"}:Hint{Glyph::cross,"Toggle"};
+            right[r++]=m.settingsRow<static_cast<unsigned>(ControllerRow::persistGameSettings)?Hint{Glyph::dpad,"Adjust"}:
+                m.settingsRow==static_cast<unsigned>(ControllerRow::count)?Hint{Glyph::cross,"Record"}:Hint{Glyph::cross,"Toggle"};
         else {
             const auto row=static_cast<StreamRow>(m.settingsRow);
             if(row==StreamRow::resolution||row==StreamRow::fps||row==StreamRow::bitrate||row==StreamRow::reset)
@@ -1840,7 +1895,8 @@ Screen screenFor(const Inputs& in) noexcept {
     if(in.session.launchError)return Screen::launchFailed;
     if(in.searchOpen)return Screen::search;
     if(in.section==Section::settings)return Screen::settings;
-    const auto& view=catalogFor(in.section,in.session,in.library);
+    static const CloudView noRecent=[]{CloudView v;v.state=CloudState::catalog;return v;}();
+    const auto& view=catalogFor(in.section,in.session,in.library,in.recent?*in.recent:noRecent);
     if(view.count) {
         if(in.detailOpen&&view.state==CloudState::catalog)return Screen::detail;
         return Screen::grid;
@@ -1850,14 +1906,18 @@ Screen screenFor(const Inputs& in) noexcept {
     return Screen::catalogLoading;
 }
 
-const CloudView& catalogFor(Section section,const CloudView& session,const CloudView& library) noexcept {
-    return section==Section::library?library:session;
+const CloudView& catalogFor(Section section,const CloudView& session,const CloudView& library,const CloudView& recent) noexcept {
+    return section==Section::library?library:section==Section::recent?recent:session;
 }
 
 unsigned settingsRows(SettingsPane pane) noexcept {
     switch(pane) {
     case SettingsPane::stream: return static_cast<unsigned>(StreamRow::count);
+#ifdef OPENNOW_PS4
+    case SettingsPane::controller: return static_cast<unsigned>(ControllerRow::count)+1;
+#else
     case SettingsPane::controller: return static_cast<unsigned>(ControllerRow::count);
+#endif
 #ifdef OPENNOW_PS4
     case SettingsPane::cache: return 3;
 #else
@@ -1893,6 +1953,7 @@ void render(Canvas& c, const Model& m) noexcept {
     case Screen::signIn: signIn(c,m);break;
     case Screen::catalogLoading: case Screen::catalogEmpty: case Screen::catalogError: case Screen::grid:
         if(m.section==Section::library)libraryScreen(c,m);
+        else if(m.section==Section::recent)recentScreen(c,m);
         else storeScreen(c,m);
         break;
     case Screen::search: searchScreen(c,m);break;

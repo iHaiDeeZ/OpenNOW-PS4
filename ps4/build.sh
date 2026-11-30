@@ -28,7 +28,10 @@ cp "$ROOT/sce_sys/icon0.png" "$STAGE/sce_sys/"
 # What the app reads from /app0: the CA list curl and the WebSocket use, and the UI fonts.
 cp "$ROOT/assets/cacert.pem" "$STAGE/assets/"
 cp "$ROOT"/assets/fonts/*.ttf "$STAGE/assets/fonts/"
-PKG="$(NO_RIGHT_SPRX=1 bash "$HOME/ps4-kit/scripts/make-pkg.sh" "$STAGE" ONOW00001 "OpenNOW PS4" "$VERSION" OPENNOWPS4 "$OB/out" | tail -1)"
+# 0x800002: Cross confirms in system dialogs, and "supports NEO mode": a PS4 Pro runs the app at
+# its own clocks (CPU 2.13 GHz, not 1.6) without Boost Mode. The app never draws with the GPU, so the
+# kit's RADV caveat about the Pro GPU does not apply.
+PKG="$(SFO_ATTRIBUTE=0x800002 NO_RIGHT_SPRX=1 bash "$HOME/ps4-kit/scripts/make-pkg.sh" "$STAGE" ONOW00001 "OpenNOW PS4" "$VERSION" OPENNOWPS4 "$OB/out" | tail -1)"
 mkdir -p "$ROOT/out"
 NAME="OpenNOW-PS4-v$VERSION.pkg"
 cp "$PKG" "$ROOT/out/$NAME"

@@ -335,6 +335,14 @@ bool Login::verify(std::uint64_t now, bool refreshing) noexcept {
         if (*subject && std::strlen(subject) < sizeof(session_.subject)) {
             copy(session_.subject,subject); receivedIdentity = true;
         }
+        const char* preferred = string(profile.value,"preferred_username");
+        const char* email = string(profile.value,"email");
+        if (*preferred) std::snprintf(view_.displayName,sizeof(view_.displayName),"%s",preferred);
+        else if (*email) {
+            const char* at = std::strchr(email,'@');
+            const int length = at ? static_cast<int>(at-email) : static_cast<int>(std::strlen(email));
+            std::snprintf(view_.displayName,sizeof(view_.displayName),"%.*s",length,email);
+        }
     }
     if (!receivedIdentity && previousIdentity) {
         if (refreshing) view_.sessionSaved = save();

@@ -11,13 +11,15 @@
 #include "motion.hpp"
 
 namespace opennow::ui {
-enum class Section { library, browse, settings };
+// Order is the top navigation order; L1/R1 step through it.
+enum class Section { library, recent, browse, settings };
+constexpr unsigned recentCapacity=24;
 enum class Screen {
     signIn, catalogLoading, catalogEmpty, catalogError, grid, search, detail, settings,
     launching, connecting, cleanupFailed, streamEnded, launchFailed, keyboard
 };
 enum class SettingsPane { stream, display, controller, cache, account, about, network };
-constexpr unsigned gridColumns(Section section) noexcept {return section==Section::library?7:10;}
+constexpr unsigned gridColumns(Section section) noexcept {return section==Section::library||section==Section::recent?7:10;}
 constexpr unsigned settingsPanes=7;
 
 struct HomeTile {
@@ -38,9 +40,10 @@ struct Inputs {
     const CloudView& library;
     Section section;
     bool streaming, sessionOwned, streamFailed, searchOpen, detailOpen;
+    const CloudView* recent=nullptr;
 };
 Screen screenFor(const Inputs&) noexcept;
-const CloudView& catalogFor(Section section,const CloudView& session,const CloudView& library) noexcept;
+const CloudView& catalogFor(Section section,const CloudView& session,const CloudView& library,const CloudView& recent) noexcept;
 unsigned settingsRows(SettingsPane pane) noexcept;
 
 unsigned qualifiedPresets(StreamProfile* out, unsigned capacity, bool (*available)(const StreamSettings&)) noexcept;
@@ -68,6 +71,7 @@ struct Model {
     const View& login;
     const CloudView& session;
     const CloudView& library;
+    const CloudView& recent;
     const StreamSettings& defaults;
     const StreamSettings& launch;
     const StreamSettings* choices;
@@ -104,6 +108,9 @@ struct Model {
     Motion* motion=nullptr;
     const NetworkView* network=nullptr;
     bool perfLog=false;
+    unsigned endShortcut=0;
+    int shortcutRecording=0;
+    const char* shortcutNote="";
 };
 void render(ps5::demo::Canvas& canvas, const Model& model) noexcept;
 struct Overlay { const StreamKeyboard& keyboard; bool launcher; unsigned speed; bool inputReady; const char* server=""; };

@@ -56,6 +56,9 @@ int sceKernelMapDirectMemory(void**,std::size_t,int,int,std::int64_t,std::size_t
 int sceKernelReleaseDirectMemory(std::int64_t,std::size_t);
 int sceKernelMapNamedFlexibleMemory(void**,std::size_t,int,int,const char*);
 int sceKernelMunmap(void*,std::size_t);
+const char* sceKernelGetFsSandboxRandomWord();
+int sceKernelIsNeoMode();
+int sceKernelLoadStartModule(const char*,std::size_t,const void*,std::uint32_t,void*,int*);
 void opennow_media_note(const char*);
 }
 static_assert(sizeof(Ps4Vd2DecoderConfig)==0x48&&offsetof(Ps4Vd2DecoderConfig,extra)==0x40);
@@ -101,8 +104,22 @@ bool Ps4VideoDecoder::open(unsigned width,unsigned height,unsigned fps) noexcept
  close();error_=0;notes_=0;
  const auto mode=nativeMode(NativeCodec::h264,width,height,fps);
  if(!mode)return fail(-2);
- static const int loaded=sceSysmoduleLoadModule(videodec2Module);
  char text[256];
+ // libSceVdecCore calls into libSceGnmDriver, which an app that never draws with
+ // GNM does not load: the first call ends the app (0xa0020101). Load it first.
+ static const int gnm=[]{
+  char path[128];const char* word=sceKernelGetFsSandboxRandomWord();
+  // A Pro running the app in NEO mode uses the NEO build of the driver.
+  if(sceKernelIsNeoMode()==1) {
+   std::snprintf(path,sizeof(path),"/%s/common/lib/libSceGnmDriverForNeoMode.sprx",word?word:"system");
+   const int neo=sceKernelLoadStartModule(path,0,nullptr,0,nullptr,nullptr);
+   if(neo>=0)return neo;
+  }
+  std::snprintf(path,sizeof(path),"/%s/common/lib/libSceGnmDriver.sprx",word?word:"system");
+  return sceKernelLoadStartModule(path,0,nullptr,0,nullptr,nullptr);
+ }();
+ if(gnm<0){std::snprintf(text,sizeof(text),"HWDEC libSceGnmDriver load rc=%x",gnm);note(text);return fail(gnm);}
+ static const int loaded=sceSysmoduleLoadModule(videodec2Module);
  if(loaded){std::snprintf(text,sizeof(text),"HWDEC module load rc=%x",loaded);note(text);return fail(loaded);}
  Ps4Vd2ComputeMemory compute{};compute.size=sizeof(compute);
  int rc=sceVideodec2QueryComputeMemoryInfo(&compute);
