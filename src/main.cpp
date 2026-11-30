@@ -666,23 +666,28 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     }
     PS5_PadData data{};
     unsigned pressed=0;
+    bool endCombo=false;
 #ifdef OPENNOW_PS4
     // scePadRead returns every state since the last call (up to 64), so a press shorter than a
     // frame (a quick touchpad click for End session) still counts.
     static PS5_PadData states[64];
     const int read=pad>=0?scePadRead(pad,states,64):-1;
+    constexpr unsigned endButtons=PS5_PAD_BUTTON_OPTIONS|PS5_PAD_BUTTON_TOUCH_PAD;
     if (read>0) {
         for (int i=0;i<read;++i) {
             if (!states[i].connected) {lastButtons=0;continue;}
+            endCombo|=(states[i].buttons&endButtons)==endButtons&&(lastButtons&endButtons)!=endButtons;
             pressed|=states[i].buttons & ~lastButtons; lastButtons=states[i].buttons;
         }
         data=states[read-1];
         if (!data.connected) {lastButtons=0;pressed=0;data=PS5_PadData{};}
     } else if (pad>=0 && read==0 && scePadReadState(pad,&data)==0 && data.connected) {
+        endCombo=(data.buttons&endButtons)==endButtons&&(lastButtons&endButtons)!=endButtons;
         pressed=data.buttons & ~lastButtons; lastButtons=data.buttons;
     } else {lastButtons=0;data=PS5_PadData{};}
 #else
     if (pad>=0 && scePadReadState(pad,&data)==0 && data.connected) {
+        endCombo=(data.buttons&PS5_PAD_BUTTON_OPTIONS)&&(data.buttons&~lastButtons&PS5_PAD_BUTTON_TOUCH_PAD);
         pressed=data.buttons & ~lastButtons; lastButtons=data.buttons;
     } else {lastButtons=0;data=PS5_PadData{};}
 #endif
@@ -849,9 +854,9 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     }
     if(!streaming&&(pressed&PS5_PAD_BUTTON_CIRCLE)&&activeHttp) {
         activeHttp->cancelled.store(true);submit(10,{});pressed=0;
-    } else if ((streaming||sessionOwned||cv.state==CloudState::starting||cv.state==CloudState::queued)&&
-        (data.buttons&PS5_PAD_BUTTON_OPTIONS)&&(pressed&PS5_PAD_BUTTON_TOUCH_PAD) && activeHttp) {
-        activeHttp->cancelled.store(true);submit(2,{});
+    } else if (v.state==State::authenticated&&(streaming||sessionOwned||cv.state==CloudState::starting||cv.state==CloudState::queued||
+        cv.state==CloudState::ready||cv.state==CloudState::failed)&&endCombo && activeHttp) {
+        activeHttp->cancelled.store(true);submit(2,{});pressed&=~PS5_PAD_BUTTON_TOUCH_PAD;
     } else if (!streaming && (pressed&PS5_PAD_BUTTON_CROSS) && v.state!=State::waiting && v.state!=State::requesting && v.state!=State::authenticated) submit(1,{});
     if(v.state==State::authenticated&&!streaming&&!sessionOwned&&pressed) {
         if(screen==Screen::streamEnded) {

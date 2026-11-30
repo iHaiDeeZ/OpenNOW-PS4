@@ -856,11 +856,21 @@ void Cloud::tick(const char* jwt,const char* device,std::uint64_t now) noexcept 
     pollFailures_=0;parseSession(r);
 }
 bool Cloud::stop(const char* jwt,const char* device) noexcept {
-    if(!*session_.id&&recoveryBlocked_){failLaunch("Check the existing cloud session before stopping it");return false;}
-    if(*session_.id){
-        char url[768];std::snprintf(url,sizeof(url),"%sv2/session/%s",*controlBase_?controlBase_:base_,session_.id);
-        auto r=request_(context_,"DELETE",url,nullptr,jwt,device);
-        if(r.error||((r.status!=404&&r.status!=410)&&(r.status<200||r.status>=300))){fail("Unable to stop cloud session");return false;}
+    const bool remoteOnly=!*session_.id&&remoteCount_==1&&*remote_.id;
+    if(!*session_.id&&!remoteOnly&&recoveryBlocked_){failLaunch("Could not find the cloud session to end. Retry, or end it on another device");return false;}
+    if(*session_.id||remoteOnly){
+        char url[768];
+        if(remoteOnly)std::snprintf(url,sizeof(url),"%sv2/session/%s",remote_.control,remote_.id);
+        else std::snprintf(url,sizeof(url),"%sv2/session/%s",*controlBase_?controlBase_:base_,session_.id);
+        Response r{};
+        // A dropped or slow DELETE used to leave the session running; retry twice.
+        for(int attempt=0;attempt<3;++attempt) {
+            r=request_(context_,"DELETE",url,nullptr,jwt,device);
+            const bool transient=r.error||r.status==408||r.status==429||r.status>=500;
+            if(!transient)break;
+            char note[160];std::snprintf(note,sizeof(note),"CLOUD stop attempt %d failed: HTTP %ld %.80s",attempt+1,r.status,r.error?r.error:"");opennow_network_note(note);
+        }
+        if(r.error||((r.status!=404&&r.status!=410)&&(r.status<200||r.status>=300))){fail("Unable to stop cloud session. It may still be running; try again");return false;}
         if(r.status!=204&&r.status!=404&&r.status!=410&&r.length){Json root(r);if(!root.p||(obj(root.p,"requestStatus")&&number(obj(root.p,"requestStatus"),"statusCode")!=1)){fail("Cloud service rejected session cleanup. The session is retained");return false;}}
     }
     clearSession();recoveryBlocked_=false;remote_={};remoteCount_=0;conflictUntil_=0;
