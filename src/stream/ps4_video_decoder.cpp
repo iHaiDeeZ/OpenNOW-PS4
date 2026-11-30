@@ -137,7 +137,10 @@ bool Ps4VideoDecoder::open(unsigned width,unsigned height,unsigned fps) noexcept
  config.codecType=avcCodec;config.profile=mode->profile;config.maxLevel=mode->level;
  config.maxWidth=static_cast<std::int32_t>(mode->visible_width);config.maxHeight=static_cast<std::int32_t>(mode->coded_height);
  config.maxDpbFrames=static_cast<std::int32_t>(nativeDpbFrames(*mode));config.pipelineDepth=1;
- config.computeQueue=reinterpret_cast<std::uint64_t>(queue_);config.cpuAffinity=0x3f;config.cpuPriority=-1;
+ // Videodec2 runs its own CPU worker threads at this priority (256 highest .. 767). Left at the
+ // default they sat below the converter and the UI, and each 720p decode took ~12 ms. 490 keeps
+ // them under audio (400), the screen (470) and the network thread (480).
+ config.computeQueue=reinterpret_cast<std::uint64_t>(queue_);config.cpuAffinity=0x3f;config.cpuPriority=490;
  config.optimizeProgressive=1;
  Ps4Vd2DecoderMemory memory{};memory.size=sizeof(memory);
  // The resource type the PS4 library wants is not documented publicly; try both.
