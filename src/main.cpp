@@ -36,6 +36,9 @@ extern "C" {
 #include "platform/ps5-pad.h"
 int sceUserServiceGetInitialUser(int*);
 int sceNetInit();
+#ifdef OPENNOW_PS4
+int sceSysmoduleLoadModuleInternal(unsigned id);
+#endif
 int sceKernelUsleep(unsigned);
 unsigned long long sceKernelGetProcessTime();
 int sceSystemServiceLoadExec(const char*,const char**);
@@ -1171,7 +1174,19 @@ int main(int argc,char** argv) {
 #else
     storageError=opennow::appStorage::initialize();
     opennow::gpu::initialize();
-    sceNetInit(); sceUserServiceInitialize(nullptr); scePadInit();
+#ifdef OPENNOW_PS4
+    // The PS4 loads libSceNet for a homebrew title only on request: calling sceNetInit without it
+    // ended v00.01 at once (0xa0020101 PRX_NOT_RESOLVED_FUNCTION). The kit's resolver uses the same id.
+    const bool netModule=sceSysmoduleLoadModuleInternal(0x8000001C)>=0;
+    if (!netModule) {
+        published.state=State::failed;
+        std::snprintf(published.message,sizeof(published.message),"Could not load the network module");
+    }
+    if (netModule) sceNetInit();
+#else
+    sceNetInit();
+#endif
+    sceUserServiceInitialize(nullptr); scePadInit();
     activeHttp=new opennow::Http;
     static opennow::art::Cache cache(opennow::art::httpsFetch,nullptr,storageError?nullptr:OPENNOW_ARTWORK_CACHE_PATH);
     {
