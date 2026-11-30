@@ -2,7 +2,12 @@
 #pragma once
 
 #define OPENNOW_SANDBOX_APP_ROOT "/app0"
+#ifdef OPENNOW_PS4
+// PS4 homebrew (fake-signed pkg under GoldHEN) writes its data under /data, like the other ports.
+#define OPENNOW_SANDBOX_STORAGE_ROOT "/data/opennow"
+#else
 #define OPENNOW_SANDBOX_STORAGE_ROOT "/download0/opennow"
+#endif
 #define OPENNOW_STORAGE_ROOT opennow_storage_root()
 #define OPENNOW_ACCOUNT_PATH opennow_storage_file("account.bin")
 #define OPENNOW_SETTINGS_PATH opennow_storage_file("settings.bin")

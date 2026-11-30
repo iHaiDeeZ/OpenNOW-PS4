@@ -64,8 +64,14 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  #endif
  } else {
  av_log_set_callback(decoderLog);
+#ifdef OPENNOW_PS4
+ // The ps4-kit sysroot's FFmpeg 7.1, looked up the usual way (its decoder list is the H.264 build's).
+ const AVCodec* decoder=avcodec_find_decoder(AV_CODEC_ID_H264);
+ if(!decoder)return false;
+#else
  auto* decoder=&ff_h264_decoder;
  if(LIBAVCODEC_VERSION_INT!=AV_VERSION_INT(61,3,100)||decoder->id!=AV_CODEC_ID_H264)return false;
+#endif
  codec_=avcodec_alloc_context3(decoder);if(!codec_)return false;
  codec_->thread_count=3;codec_->thread_type=FF_THREAD_SLICE;codec_->flags|=AV_CODEC_FLAG_LOW_DELAY;
  if(avcodec_open2(codec_,decoder,nullptr)<0){stop();return false;}

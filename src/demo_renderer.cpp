@@ -93,6 +93,23 @@ struct VideoAttribute
     std::uint8_t reserved[80];
 };
 
+#ifdef OPENNOW_PS4
+// The PS4's VideoOut takes linear buffers through the original (non-"2") calls.
+struct Ps4VideoAttribute
+{
+    std::int32_t pixel_format, tiling_mode, aspect_ratio;
+    std::uint32_t width, height, pitch_in_pixels, option, reserved0;
+    std::uint64_t reserved1;
+};
+constexpr std::uint32_t ps4_pixel_format_abgr8_srgb = 0x80002200;  // byte order R, G, B, A as on the PS5
+constexpr std::uint32_t ps4_tiling_linear = 1;
+extern "C" void sceVideoOutSetBufferAttribute(Ps4VideoAttribute *attribute, std::uint32_t pixel_format,
+                                              std::uint32_t tiling_mode, std::uint32_t aspect_ratio,
+                                              std::uint32_t width, std::uint32_t height,
+                                              std::uint32_t pitch_in_pixels);
+extern "C" int sceVideoOutRegisterBuffers(std::int32_t handle, std::int32_t start_index, void *const *addresses,
+                                          std::int32_t count, const Ps4VideoAttribute *attribute);
+#endif
 extern "C" void sceVideoOutSetBufferAttribute2(VideoAttribute *attribute,
                                                std::uint64_t pixel_format,
                                                std::uint32_t tiling_mode, std::uint32_t width,
@@ -297,7 +314,7 @@ void notify(std::string_view message) noexcept
 
 #ifdef OPENNOW_GPU
 thread_local bool linear_canvas=false;
-#elif defined(OPENNOW_HOST_PREVIEW)
+#elif defined(OPENNOW_HOST_PREVIEW) || defined(OPENNOW_PS4)
 constexpr bool linear_canvas=true;
 #else
 constexpr bool linear_canvas=false;
@@ -549,12 +566,20 @@ void draw_text(std::uint32_t *pixels, const Clip &clip, int x, int y, std::strin
 
 void flush_range(void *address, std::size_t length) noexcept
 {
+#ifdef OPENNOW_PS4
+    // The frame buffers are write-combined (garlic) memory: no cache lines to flush, only the CPU's
+    // write-combining buffers to drain. clflush over 16 MiB a frame cost milliseconds on Jaguar.
+    (void)address;
+    (void)length;
+    __asm__ volatile("sfence" ::: "memory");
+#else
     auto *at = static_cast<std::uint8_t *>(address);
     const auto *end = at + length;
 
     for (; at < end; at += 64)
         __asm__ volatile("clflush (%0)" : : "r"(at) : "memory");
     __asm__ volatile("mfence" ::: "memory");
+#endif
 }
 } // namespace
 
@@ -1331,18 +1356,26 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
     // The second buffer is drawn before its first presentation.
     flush_range(mapped, memory_bytes);
 
+    (void)sceVideoOutSetFlipRate(video, 0);
+#ifdef OPENNOW_PS4
+    void *const addresses[2] = {mapped, second_frame};
+    Ps4VideoAttribute attribute{};
+    sceVideoOutSetBufferAttribute(&attribute, ps4_pixel_format_abgr8_srgb, ps4_tiling_linear, 0, frame_width,
+                                  frame_height, frame_width);
+    result = sceVideoOutRegisterBuffers(video, 0, addresses, 2, &attribute);
+#else
     std::array<VideoBuffer, 2> buffers{{
         {mapped, nullptr, nullptr, nullptr},
         {second_frame, nullptr, nullptr, nullptr},
     }};
     VideoAttribute attribute{};
-    (void)sceVideoOutSetFlipRate(video, 0);
     sceVideoOutSetBufferAttribute2(&attribute, pixel_format_rgba8_srgb, 0, frame_width,
                                    frame_height, 0, 0, 0);
 
     result = sceVideoOutRegisterBuffers2(video, 0, 0, buffers.data(),
                                          static_cast<std::int32_t>(buffers.size()), &attribute, 0,
                                          nullptr);
+#endif
     if (result < 0)
         halt("OpenNOW: buffer registration failed");
     struct kevent* queue=nullptr;

@@ -3,6 +3,7 @@
 #include "random.hpp"
 #include <cstring>
 extern "C" int sysctlbyname(const char*,void*,std::size_t*,const void*,std::size_t);
+extern "C" int getentropy(void*,std::size_t);
 namespace opennow {
 namespace {
 void wipe(void* p,std::size_t n) noexcept {
@@ -12,6 +13,16 @@ void wipe(void* p,std::size_t n) noexcept {
 }
 bool randomBytes(void* output,std::size_t length) noexcept {
     if (!output && length) return false;
+#ifdef OPENNOW_PS4
+    // The ps4-kit's getentropy reads the kernel's kern.arandom (no kern.rng_pseudo on the PS4).
+    auto* bytes=static_cast<unsigned char*>(output);
+    for (std::size_t done=0;done<length;) {
+        const std::size_t chunk=length-done<256 ? length-done : 256;
+        if (getentropy(bytes+done,chunk)!=0) {wipe(output,length);return false;}
+        done+=chunk;
+    }
+    return true;
+#endif
     auto* destination=static_cast<unsigned char*>(output);
     std::size_t remaining=length;
     while (remaining) {

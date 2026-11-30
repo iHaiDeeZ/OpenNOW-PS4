@@ -37,3 +37,6 @@ dist/
 # Local NVIDIA authentication cache (never package or commit).
 account.bin
 account.bin.tmp
+
+# PS4 build (ps4/build.sh): packages
+out/
