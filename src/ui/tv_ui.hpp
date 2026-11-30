@@ -104,7 +104,6 @@ struct Model {
     Motion* motion=nullptr;
     const NetworkView* network=nullptr;
     bool perfLog=false;
-    bool hwDecode=false;
 };
 void render(ps5::demo::Canvas& canvas, const Model& model) noexcept;
 struct Overlay { const StreamKeyboard& keyboard; bool launcher; unsigned speed; bool inputReady; const char* server=""; };

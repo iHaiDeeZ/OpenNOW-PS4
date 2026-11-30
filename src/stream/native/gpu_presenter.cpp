@@ -354,7 +354,15 @@ namespace opennow::gpu {
 bool initialize() noexcept{return false;}bool available() noexcept{return false;}
 void shutdown() noexcept{}
 std::optional<video::NativeMode> allocationFor(const StreamSettings&) noexcept{return {};}
+#ifdef OPENNOW_PS4
+bool settingsAvailable(const StreamSettings& settings) noexcept{
+ if(validateSettings(settings)!=SettingsError::none)return false;
+ if(!settings.hardware())return true;
+ return settings.mode==VideoMode::h264Hardware&&settings.width<=1920&&settings.height<=1080&&settings.fps<=60;
+}
+#else
 bool settingsAvailable(const StreamSettings& settings) noexcept{return validateSettings(settings)==SettingsError::none&&!settings.hardware();}
+#endif
 bool profileAvailable(StreamProfile p) noexcept{return p>=StreamProfile::quality&&p<StreamProfile::count&&settingsAvailable(settingsFor(p));}
 StreamProfile bestProfile() noexcept{return StreamProfile::quality;}
 StreamSettings bestSettings() noexcept{return settingsFor(StreamProfile::quality);}

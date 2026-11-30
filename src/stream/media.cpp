@@ -45,15 +45,16 @@ bool Media::configureAudio(const audio::Format& format) noexcept {
      format.channels,audioOutput_.channels(),format.streams,format.coupled,format.payload,format.redPayload,format.bitrate());opennow_media_note(note);
  return true;
 }
-#ifdef OPENNOW_PS4
-namespace {std::atomic_bool hardwareDecodingWanted{false};}
-void Media::setHardwareDecoding(bool enabled) noexcept {hardwareDecodingWanted.store(enabled);}
-#endif
 bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels) noexcept {
  if(validateSettings(settings)!=SettingsError::none){stop();return false;}
  stop();if(audioOutput_.active())return false;
  if((requestedAudioChannels!=2&&requestedAudioChannels!=6&&requestedAudioChannels!=8)||audio::requestedChannels(settings.audio_mode,requestedAudioChannels)!=requestedAudioChannels)return false;
  settings_=settings;presented=0;actualHdr=false;frames=0;dropped=0;videoUnits=0;audioPackets=0;audioErrors=0;audioRecovered=0;audioConcealed=0;audioUnderruns=0;decodeError=0;fresh_=false;recovery_.reset();queueDrops=0;corruptFrames=0;recoveryResets=0;idrFrames=0;decodedWidth=0;decodedHeight=0;videoBytes=0;
+#ifdef OPENNOW_PS4
+ // "H.264 hardware" on the PS4 is the Videodec2 decoder feeding the CPU canvas.
+ const bool wantHardware=settings_.mode==VideoMode::h264Hardware;
+ if(wantHardware)settings_.mode=VideoMode::h264Software;
+#endif
  audioChannels=0;audioBytes=0;audioSamples=0;audioQueueFrames=0;audioQueuePeak=0;audioDroppedFrames=0;audioOutputErrors=0;audioFecAttempts=0;audioStereoFallbacks=0;
  queueDepth=0;queuePeak=0;decodeCalls=0;gpuCalls=0;decodeUs=0;decodeMaxUs=0;queueMaxUs=0;gpuUs=0;gpuMaxUs=0;
  if(settings_.hardware()){
@@ -90,7 +91,7 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  if(!settings_.hardware())pixels_=static_cast<std::uint32_t*>(std::calloc(1920*1080,4));
 #ifdef OPENNOW_PS4
  ps4Hardware_=false;
- if(hardwareDecodingWanted.load()&&settings_.codec()==VideoCodec::h264) {
+ if(wantHardware) {
   const bool opened=ps4Decoder_.open(static_cast<unsigned>(settings_.width),static_cast<unsigned>(settings_.height),static_cast<unsigned>(settings_.fps));
   char note[120];std::snprintf(note,sizeof(note),"HWDEC %s (error %x); %s decoding",opened?"ready":"unavailable",ps4Decoder_.error(),opened?"hardware":"software");opennow_media_note(note);
   ps4Hardware_=opened;

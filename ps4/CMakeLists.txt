@@ -3,7 +3,7 @@
 #
 # This first build is the PS5 port's CPU path (no OPENNOW_GPU): the UI drawn by the CPU into linear
 # VideoOut buffers, H.264 decoded by FFmpeg in software, or by the PS4's video hardware through
-# libSceVideodec2 (src/stream/ps4_video_decoder.cpp) when Settings > Storage turns it on.
+# libSceVideodec2 (src/stream/ps4_video_decoder.cpp) when Settings > Streaming > Decoding is Hardware.
 cmake_minimum_required(VERSION 3.20)
 project(opennow_ps4 C CXX ASM)
 include($ENV{HOME}/ps4-kit/ps4-kit.cmake)
@@ -39,7 +39,7 @@ target_compile_definitions(opennow_peer PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1 DISA
 target_include_directories(opennow_peer PRIVATE ${OPENNOW_DEPS}/include ${OPENNOW_ROOT}/vendor/libpeer/src
                            ${OPENNOW_ROOT}/src/vendor)
 
-set(OPENNOW_VERSION "00.11" CACHE STRING "App version")
+set(OPENNOW_VERSION "00.12" CACHE STRING "App version")
 add_executable(opennow ${OPENNOW_SOURCES})
 target_compile_definitions(opennow PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1)
 target_include_directories(opennow PRIVATE ${OPENNOW_DEPS}/include ${OPENNOW_ROOT}/vendor/libpeer/src

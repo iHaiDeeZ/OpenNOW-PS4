@@ -27,8 +27,6 @@ public:
  bool draw(ps5::demo::Canvas&,bool redraw=false) noexcept;
  bool hardwareVideo() const noexcept {return settings_.hardware();}
 #ifdef OPENNOW_PS4
- // Settings switch: decode H.264 on the PS4 video hardware (software if it fails).
- static void setHardwareDecoding(bool enabled) noexcept;
  bool ps4Hardware() const noexcept {return ps4Hardware_.load();}
 #endif
  std::atomic_uint frames{0},dropped{0},videoUnits{0},audioPackets{0},audioErrors{0},audioRecovered{0},audioConcealed{0},audioUnderruns{0},queueDrops{0},corruptFrames{0},recoveryResets{0},idrFrames{0};
