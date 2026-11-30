@@ -73,11 +73,22 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  if(LIBAVCODEC_VERSION_INT!=AV_VERSION_INT(61,3,100)||decoder->id!=AV_CODEC_ID_H264)return false;
 #endif
  codec_=avcodec_alloc_context3(decoder);if(!codec_)return false;
+#ifdef OPENNOW_PS4
+ // GFN sends one slice per frame: slice threading decodes on a single Jaguar core.
+ // Frame threading spreads frames over cores (LOW_DELAY would turn it off) at the
+ // cost of (threads-1) frames of latency.
+ codec_->thread_count=4;codec_->thread_type=FF_THREAD_FRAME|FF_THREAD_SLICE;codec_->flags2|=AV_CODEC_FLAG2_FAST;
+#else
  codec_->thread_count=3;codec_->thread_type=FF_THREAD_SLICE;codec_->flags|=AV_CODEC_FLAG_LOW_DELAY;
+#endif
  if(avcodec_open2(codec_,decoder,nullptr)<0){stop();return false;}
  }
  if(!settings_.hardware())pixels_=static_cast<std::uint32_t*>(std::calloc(1920*1080,4));
+#ifdef OPENNOW_PS4
+ const bool queueReady=compressed_.open(8,cap,AV_INPUT_BUFFER_PADDING_SIZE);
+#else
  const bool queueReady=compressed_.open(settings_.hardware()?8:2,cap,AV_INPUT_BUFFER_PADDING_SIZE);
+#endif
  if((!settings_.hardware()&&!pixels_)||!queueReady){stop();return false;}
  if(!audioOutput_.open(requestedAudioChannels)||!audioReceiver_.open(audioOutput_.channels())){stop();return false;}
  running_=true;
@@ -133,7 +144,7 @@ bool Media::video(const std::uint8_t* data,std::size_t size) noexcept {
 void* Media::decode(void* context) {
  auto& self=*static_cast<Media*>(context);auto* packet=av_packet_alloc();auto* frame=av_frame_alloc();
  if(!packet||!frame){av_packet_free(&packet);av_frame_free(&frame);return nullptr;}
- std::uint64_t decoderEpoch=UINT64_MAX;
+ std::uint64_t decoderEpoch=UINT64_MAX;int colourKey=-1;
 #ifdef OPENNOW_GPU
  video::HevcHeaders headers;unsigned headerLogs=0;
  std::uint64_t lastNativeInput=0;
@@ -236,7 +247,9 @@ void* Media::decode(void* context) {
   // reference pictures, and stale in-flight output must never be published.
   if(decoderEpoch!=packetEpoch){avcodec_flush_buffers(self.codec_);decoderEpoch=packetEpoch;}
   if(video::Recovery::hasIdr(packet->data,packet->size))++self.idrFrames;
+  const auto softwareStart=sceKernelGetProcessTime();
   int result=avcodec_send_packet(self.codec_,packet);av_packet_unref(packet);
+  {const auto spent=sceKernelGetProcessTime()-softwareStart;++self.decodeCalls;self.decodeUs+=spent;if(spent>self.decodeMaxUs.load())self.decodeMaxUs=spent;}
   if(result<0){self.decodeError=result;++self.dropped;self.requireKeyframe();continue;}
   while(avcodec_receive_frame(self.codec_,frame)==0){
    if((frame->flags&AV_FRAME_FLAG_CORRUPT)||frame->decode_error_flags){++self.corruptFrames;++self.dropped;self.requireKeyframe();av_frame_unref(frame);continue;}
@@ -246,18 +259,31 @@ void* Media::decode(void* context) {
    self.decodedWidth=frame->width;self.decodedHeight=frame->height;
    if(frame->width<=0||frame->width>1920||frame->height<=0||frame->height>1080){++self.dropped;av_frame_unref(frame);continue;}
    const auto viewport=video::fitVideoRect(frame->width,frame->height,1920,1080);
-   self.scaler_=sws_getCachedContext(self.scaler_,frame->width,frame->height,static_cast<AVPixelFormat>(frame->format),viewport.width,viewport.height,AV_PIX_FMT_RGBA,SWS_BILINEAR,nullptr,nullptr,nullptr);
+#ifdef OPENNOW_PS4
+   const int scaleFlags=SWS_FAST_BILINEAR;
+#else
+   const int scaleFlags=SWS_BILINEAR;
+#endif
+   auto* previousScaler=self.scaler_;
+   self.scaler_=sws_getCachedContext(self.scaler_,frame->width,frame->height,static_cast<AVPixelFormat>(frame->format),viewport.width,viewport.height,AV_PIX_FMT_RGBA,scaleFlags,nullptr,nullptr,nullptr);
    if(self.scaler_){
     // Honor the stream's YUV range/matrix instead of swscale's SD defaults.
     int matrix=SWS_CS_ITU709;
     if(frame->colorspace==AVCOL_SPC_BT470BG||frame->colorspace==AVCOL_SPC_SMPTE170M)matrix=SWS_CS_ITU601;
-    const auto* coefficients=sws_getCoefficients(matrix);
-    sws_setColorspaceDetails(self.scaler_,coefficients,frame->color_range==AVCOL_RANGE_JPEG,
-                            coefficients,1,0,1<<16,1<<16);
+    const int colour=matrix*2+(frame->color_range==AVCOL_RANGE_JPEG?1:0);
+    if(self.scaler_!=previousScaler||colour!=colourKey) {
+     const auto* coefficients=sws_getCoefficients(matrix);
+     sws_setColorspaceDetails(self.scaler_,coefficients,frame->color_range==AVCOL_RANGE_JPEG,
+                             coefficients,1,0,1<<16,1<<16);
+     colourKey=colour;
+    }
     pthread_mutex_lock(&self.lock_);
     if(!self.recovery_.current(packetEpoch)){pthread_mutex_unlock(&self.lock_);av_frame_unref(frame);continue;}
-    std::fill_n(self.pixels_,1920*1080,video::packedVideoBlack(false));
-    std::uint8_t* dst[]={reinterpret_cast<std::uint8_t*>(self.pixels_+viewport.y*1920+viewport.x)};int stride[]={1920*4};sws_scale(self.scaler_,frame->data,frame->linesize,0,frame->height,dst,stride);self.fresh_=true;++self.frames;pthread_mutex_unlock(&self.lock_);}
+    const auto convertStart=sceKernelGetProcessTime();
+    // Black bars only need painting when the picture does not fill the screen.
+    if(viewport.width!=1920||viewport.height!=1080)std::fill_n(self.pixels_,1920*1080,video::packedVideoBlack(false));
+    std::uint8_t* dst[]={reinterpret_cast<std::uint8_t*>(self.pixels_+viewport.y*1920+viewport.x)};int stride[]={1920*4};sws_scale(self.scaler_,frame->data,frame->linesize,0,frame->height,dst,stride);self.fresh_=true;++self.frames;pthread_mutex_unlock(&self.lock_);
+    const auto convertTime=sceKernelGetProcessTime()-convertStart;++self.gpuCalls;self.gpuUs+=convertTime;if(convertTime>self.gpuMaxUs.load())self.gpuMaxUs=convertTime;}
    av_frame_unref(frame);
   }
  }
