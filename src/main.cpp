@@ -210,6 +210,14 @@ void setPerfLog(bool enabled) noexcept {
     if(enabled){if(FILE* f=std::fopen(marker,"wb"))std::fclose(f);}
     else std::remove(marker);
 }
+// Settings > Storage > Hardware video decoder. Read when a stream starts.
+bool hwDecodeWanted=false;
+void setHwDecode(bool enabled) noexcept {
+    hwDecodeWanted=enabled;opennow::Media::setHardwareDecoding(enabled);
+    const char* marker=opennow_storage_file("hwdec.on");
+    if(enabled){if(FILE* f=std::fopen(marker,"wb"))std::fclose(f);}
+    else std::remove(marker);
+}
 #endif
 void setArtwork(bool enabled) noexcept {
     pthread_mutex_lock(&viewMutex);const bool changed=artworkWanted!=enabled;artworkWanted=enabled;pthread_mutex_unlock(&viewMutex);
@@ -930,6 +938,9 @@ bool draw(ps5::demo::Canvas& c) noexcept {
                         if(settingsRow==2&&(pressed&PS5_PAD_BUTTON_RIGHT))setPerfLog(true);
                         if(settingsRow==2&&(pressed&PS5_PAD_BUTTON_CROSS))setPerfLog(!perfLogWanted);
                         if(settingsRow==2&&(pressed&PS5_PAD_BUTTON_LEFT)){if(perfLogWanted)setPerfLog(false);else settingsContent=false;}
+                        if(settingsRow==3&&(pressed&PS5_PAD_BUTTON_RIGHT))setHwDecode(true);
+                        if(settingsRow==3&&(pressed&PS5_PAD_BUTTON_CROSS))setHwDecode(!hwDecodeWanted);
+                        if(settingsRow==3&&(pressed&PS5_PAD_BUTTON_LEFT)){if(hwDecodeWanted)setHwDecode(false);else settingsContent=false;}
 #endif
                     } else {
                         if(pressed&PS5_PAD_BUTTON_LEFT)settingsContent=false;
@@ -1027,7 +1038,7 @@ bool draw(ps5::demo::Canvas& c) noexcept {
         settings,artCache,++artFrame,keyboard,inputReady,draft,caps,acceptSettings(draft),adjusted,numberEdit,
         numberEdit.open()&&acceptSettings(opennow::ui::applyEdit(numberEdit,draft)),disk,artworkWanted,confirmClear,proposal,confirmFixed,audio,detailAction,tile,&uiMotion,&network
 #ifdef OPENNOW_PS4
-        ,perfLogWanted
+        ,perfLogWanted,hwDecodeWanted
 #endif
         });
     return true;
@@ -1223,6 +1234,7 @@ int main(int argc,char** argv) {
     opennow::gpu::initialize();
 #ifdef OPENNOW_PS4
     if(FILE* f=std::fopen(opennow_storage_file("ui-perf.on"),"rb")){std::fclose(f);perfLogWanted=true;ps5::demo::setPerfLog(true);}
+    if(FILE* f=std::fopen(opennow_storage_file("hwdec.on"),"rb")){std::fclose(f);hwDecodeWanted=true;opennow::Media::setHardwareDecoding(true);}
 #endif
 #ifdef OPENNOW_PS4
     // The PS4 loads libSceNet for a homebrew title only on request: calling sceNetInit without it

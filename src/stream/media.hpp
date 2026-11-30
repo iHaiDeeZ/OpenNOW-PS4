@@ -6,6 +6,9 @@
 #include "audio_receiver.hpp"
 #include "audio_output.hpp"
 #include "native/hardware_decoder.hpp"
+#ifdef OPENNOW_PS4
+#include "ps4_video_decoder.hpp"
+#endif
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +26,11 @@ public:
  void audio(const std::uint8_t*,std::size_t,std::uint16_t,std::uint8_t,std::uint32_t) noexcept;
  bool draw(ps5::demo::Canvas&,bool redraw=false) noexcept;
  bool hardwareVideo() const noexcept {return settings_.hardware();}
+#ifdef OPENNOW_PS4
+ // Settings switch: decode H.264 on the PS4 video hardware (software if it fails).
+ static void setHardwareDecoding(bool enabled) noexcept;
+ bool ps4Hardware() const noexcept {return ps4Hardware_.load();}
+#endif
  std::atomic_uint frames{0},dropped{0},videoUnits{0},audioPackets{0},audioErrors{0},audioRecovered{0},audioConcealed{0},audioUnderruns{0},queueDrops{0},corruptFrames{0},recoveryResets{0},idrFrames{0};
  std::atomic_uint presented{0};
  std::atomic_bool actualHdr{false};
@@ -56,6 +64,9 @@ private:
 #ifdef OPENNOW_GPU
  video::NativeMode nativeMode_{};video::HardwareDecoder nativeDecoder_;
  video::HardwareDecoder::Picture pendingPicture_{};bool nativePending_=false,nativeInFlight_=false;
+#endif
+#ifdef OPENNOW_PS4
+ video::Ps4VideoDecoder ps4Decoder_;std::atomic_bool ps4Hardware_{false};
 #endif
  AVCodecContext* codec_=nullptr;SwsContext* scaler_=nullptr;
 };

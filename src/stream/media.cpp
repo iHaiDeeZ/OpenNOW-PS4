@@ -45,6 +45,10 @@ bool Media::configureAudio(const audio::Format& format) noexcept {
      format.channels,audioOutput_.channels(),format.streams,format.coupled,format.payload,format.redPayload,format.bitrate());opennow_media_note(note);
  return true;
 }
+#ifdef OPENNOW_PS4
+namespace {std::atomic_bool hardwareDecodingWanted{false};}
+void Media::setHardwareDecoding(bool enabled) noexcept {hardwareDecodingWanted.store(enabled);}
+#endif
 bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels) noexcept {
  if(validateSettings(settings)!=SettingsError::none){stop();return false;}
  stop();if(audioOutput_.active())return false;
@@ -85,6 +89,14 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  }
  if(!settings_.hardware())pixels_=static_cast<std::uint32_t*>(std::calloc(1920*1080,4));
 #ifdef OPENNOW_PS4
+ ps4Hardware_=false;
+ if(hardwareDecodingWanted.load()&&settings_.codec()==VideoCodec::h264) {
+  const bool opened=ps4Decoder_.open(static_cast<unsigned>(settings_.width),static_cast<unsigned>(settings_.height),static_cast<unsigned>(settings_.fps));
+  char note[120];std::snprintf(note,sizeof(note),"HWDEC %s (error %x); %s decoding",opened?"ready":"unavailable",ps4Decoder_.error(),opened?"hardware":"software");opennow_media_note(note);
+  ps4Hardware_=opened;
+ }
+#endif
+#ifdef OPENNOW_PS4
  const bool queueReady=compressed_.open(8,cap,AV_INPUT_BUFFER_PADDING_SIZE);
 #else
  const bool queueReady=compressed_.open(settings_.hardware()?8:2,cap,AV_INPUT_BUFFER_PADDING_SIZE);
@@ -104,6 +116,9 @@ void Media::stop() noexcept {
  #ifdef OPENNOW_GPU
  pthread_mutex_lock(&lock_);clearNativePending();while(nativeInFlight_)pthread_cond_wait(&wake_,&lock_);pthread_mutex_unlock(&lock_);
  nativeDecoder_.close();
+ #endif
+ #ifdef OPENNOW_PS4
+ ps4Decoder_.close();ps4Hardware_=false;
  #endif
  avcodec_free_context(&codec_);if(scaler_){sws_freeContext(scaler_);scaler_=nullptr;}
  compressed_.close();
@@ -241,6 +256,45 @@ void* Media::decode(void* context) {
    continue;
   }
  #endif
+#ifdef OPENNOW_PS4
+  if(self.ps4Hardware_.load()){
+   if(decoderEpoch!=packetEpoch){self.ps4Decoder_.reset();decoderEpoch=packetEpoch;}
+   if(video::Recovery::hasIdr(data,size))++self.idrFrames;
+   video::Ps4VideoDecoder::Picture picture;
+   const auto hardwareStart=sceKernelGetProcessTime();
+   const auto result=self.ps4Decoder_.decode(data,size,unit.received,picture);
+   {const auto spent=sceKernelGetProcessTime()-hardwareStart;++self.decodeCalls;self.decodeUs+=spent;if(spent>self.decodeMaxUs.load())self.decodeMaxUs=spent;}
+   if(result==video::Ps4VideoDecoder::Result::error){
+    char note[120];std::snprintf(note,sizeof(note),"HWDEC failed (error %x); switching to software decoding",self.ps4Decoder_.error());opennow_media_note(note);
+    self.ps4Decoder_.close();self.ps4Hardware_=false;decoderEpoch=UINT64_MAX;self.requireKeyframe();continue;
+   }
+   if(result==video::Ps4VideoDecoder::Result::picture){
+    const auto viewport=video::fitVideoRect(static_cast<int>(picture.width),static_cast<int>(picture.height),1920,1080);
+    auto* previousScaler=self.scaler_;
+    self.scaler_=sws_getCachedContext(self.scaler_,static_cast<int>(picture.width),static_cast<int>(picture.height),AV_PIX_FMT_NV12,viewport.width,viewport.height,AV_PIX_FMT_RGBA,SWS_FAST_BILINEAR,nullptr,nullptr,nullptr);
+    if(self.scaler_){
+     if(self.scaler_!=previousScaler||colourKey!=-2) {
+      // GFN's H.264 is BT.709 limited range.
+      const auto* coefficients=sws_getCoefficients(SWS_CS_ITU709);
+      sws_setColorspaceDetails(self.scaler_,coefficients,0,coefficients,1,0,1<<16,1<<16);colourKey=-2;
+     }
+     pthread_mutex_lock(&self.lock_);
+     if(self.recovery_.current(packetEpoch)){
+      const auto convertStart=sceKernelGetProcessTime();
+      if(viewport.width!=1920||viewport.height!=1080)std::fill_n(self.pixels_,1920*1080,video::packedVideoBlack(false));
+      const std::uint8_t* src[]={picture.luma,picture.chroma};const int srcStride[]={static_cast<int>(picture.pitch),static_cast<int>(picture.pitch)};
+      std::uint8_t* dst[]={reinterpret_cast<std::uint8_t*>(self.pixels_+viewport.y*1920+viewport.x)};int stride[]={1920*4};
+      sws_scale(self.scaler_,src,srcStride,0,static_cast<int>(picture.height),dst,stride);self.fresh_=true;++self.frames;
+      const auto convertTime=sceKernelGetProcessTime()-convertStart;++self.gpuCalls;self.gpuUs+=convertTime;if(convertTime>self.gpuMaxUs.load())self.gpuMaxUs=convertTime;
+     }
+     pthread_mutex_unlock(&self.lock_);
+    }
+    self.decodedWidth=static_cast<int>(picture.width);self.decodedHeight=static_cast<int>(picture.height);
+    self.ps4Decoder_.release(picture);
+   }
+   continue;
+  }
+#endif
   if(av_new_packet(packet,size)<0)break;
   std::memcpy(packet->data,data,size);
   // Flush only on the decoder thread; recovered IDRs must not share old

@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PS4 hardware H.264 decoding through libSceVideodec2, read back by the CPU.
+// The PS5 backend (native/hardware_decoder) hands its surfaces to the GPU; the
+// PS4 app draws with the CPU, so decoded NV12 frames live in CPU-cached memory
+// and are converted with swscale. All calls belong to the video decode thread.
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace opennow::video {
+class Ps4VideoDecoder {
+public:
+ struct Picture {
+  const std::uint8_t* luma=nullptr;
+  const std::uint8_t* chroma=nullptr;
+  unsigned width=0,height=0,pitch=0,slot=0;
+ };
+ enum class Result { picture, none, error };
+ Ps4VideoDecoder()=default;
+ Ps4VideoDecoder(const Ps4VideoDecoder&)=delete;
+ Ps4VideoDecoder& operator=(const Ps4VideoDecoder&)=delete;
+ ~Ps4VideoDecoder() { close(); }
+ bool open(unsigned width,unsigned height,unsigned fps) noexcept;
+ // A picture stays valid until release(); release it before the next decode().
+ Result decode(const std::uint8_t* au,std::size_t bytes,std::uint64_t pts,Picture& out) noexcept;
+ void release(const Picture&) noexcept;
+ bool reset() noexcept;
+ void close() noexcept;
+ bool active() const noexcept { return decoder_!=nullptr; }
+ int error() const noexcept { return error_; }
+private:
+ struct Memory { void* address=nullptr; std::size_t bytes=0; std::int64_t start=-1; };
+ enum class Slot : std::uint8_t { free, decoder, picture };
+ static constexpr unsigned slots=6;
+ static constexpr std::size_t inputCapacity=4*1024*1024;
+ bool allocate(std::size_t bytes,int type,int protection,std::size_t alignment,Memory&) noexcept;
+ static void release(Memory&) noexcept;
+ bool fail(int rc) noexcept { error_=rc?rc:-1; return false; }
+ std::uint8_t* slotAddress(unsigned slot) const noexcept {
+  return static_cast<std::uint8_t*>(pictures_.address)+slot*frameBytes_;
+ }
+ Memory compute_,gpu_,shared_,input_,pictures_;
+ void* cpu_=nullptr;
+ std::size_t cpuBytes_=0,frameBytes_=0;
+ void* queue_=nullptr;
+ void* decoder_=nullptr;
+ unsigned visibleHeight_=0;
+ int error_=0;
+ unsigned notes_=0;
+ std::array<Slot,slots> pool_{};
+};
+}

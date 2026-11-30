@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PS4 libSceVideodec2 backend. The call sequence follows the PS5 backend
+// (native/hardware_decoder.cpp, from ProsperoLight and Kodi PS5); the PS4
+// structure layouts follow shadPS4 (src/core/libraries/videodec/videodec2.h).
+#include "ps4_video_decoder.hpp"
+#include "hardware_video_contract.hpp"
+#include <cstdio>
+#include <cstring>
+#include <limits>
+
+extern "C" {
+// PS4 layouts. The PS5 header differs at the end of the decoder config
+// (three u32 there; two flags, two reserved bytes and a pointer here).
+struct Ps4Vd2DecoderConfig {
+ std::uint64_t size;
+ std::uint32_t resourceType,codecType,profile,maxLevel;
+ std::int32_t maxWidth,maxHeight,maxDpbFrames;
+ std::uint32_t pipelineDepth;
+ std::uint64_t computeQueue,cpuAffinity;
+ std::int32_t cpuPriority;
+ std::uint8_t optimizeProgressive,checkMemoryType,reserved0,reserved1;
+ void* extra;
+};
+struct Ps4Vd2DecoderMemory {
+ std::uint64_t size,cpuSize; void* cpu;
+ std::uint64_t gpuSize; void* gpu;
+ std::uint64_t cpuGpuSize; void* cpuGpu;
+ std::uint64_t maxFrameSize;
+ std::uint32_t frameAlignment,reserved;
+};
+struct Ps4Vd2ComputeConfig { std::uint64_t size; std::uint16_t pipeId,queueId; std::uint8_t checkMemoryType,reserved0; std::uint16_t reserved1; };
+struct Ps4Vd2ComputeMemory { std::uint64_t size,cpuGpuSize; void* cpuGpu; };
+struct Ps4Vd2Input { std::uint64_t size; void* au; std::uint64_t auSize,pts,dts,attached; };
+struct Ps4Vd2Frame { std::uint64_t size; void* buffer; std::uint64_t bufferSize; std::uint8_t accepted,pad[7]; };
+struct Ps4Vd2Output {
+ std::uint64_t size;
+ std::uint8_t valid,error,pictureCount,padding;
+ std::uint32_t codec,width,pitch,height,reserved;
+ void* buffer;
+ std::uint64_t bufferSize;
+ std::uint32_t frameFormat,pitchBytes;
+};
+int32_t sceVideodec2QueryComputeMemoryInfo(Ps4Vd2ComputeMemory*);
+int32_t sceVideodec2AllocateComputeQueue(const Ps4Vd2ComputeConfig*,const Ps4Vd2ComputeMemory*,void**);
+int32_t sceVideodec2ReleaseComputeQueue(void*);
+int32_t sceVideodec2QueryDecoderMemoryInfo(const Ps4Vd2DecoderConfig*,Ps4Vd2DecoderMemory*);
+int32_t sceVideodec2CreateDecoder(const Ps4Vd2DecoderConfig*,const Ps4Vd2DecoderMemory*,void**);
+int32_t sceVideodec2DeleteDecoder(void*);
+int32_t sceVideodec2Decode(void*,Ps4Vd2Input*,Ps4Vd2Frame*,Ps4Vd2Output*);
+int32_t sceVideodec2Flush(void*,Ps4Vd2Frame*,Ps4Vd2Output*);
+int32_t sceVideodec2Reset(void*);
+int32_t sceSysmoduleLoadModule(std::uint32_t);
+std::int64_t sceKernelGetDirectMemorySize();
+int sceKernelAllocateDirectMemory(std::int64_t,std::int64_t,std::size_t,std::size_t,int,std::int64_t*);
+int sceKernelMapDirectMemory(void**,std::size_t,int,int,std::int64_t,std::size_t);
+int sceKernelReleaseDirectMemory(std::int64_t,std::size_t);
+int sceKernelMapNamedFlexibleMemory(void**,std::size_t,int,int,const char*);
+int sceKernelMunmap(void*,std::size_t);
+void opennow_media_note(const char*);
+}
+static_assert(sizeof(Ps4Vd2DecoderConfig)==0x48&&offsetof(Ps4Vd2DecoderConfig,extra)==0x40);
+static_assert(sizeof(Ps4Vd2DecoderMemory)==0x48);
+static_assert(sizeof(Ps4Vd2ComputeConfig)==0x10&&sizeof(Ps4Vd2ComputeMemory)==0x18);
+static_assert(sizeof(Ps4Vd2Input)==0x30&&sizeof(Ps4Vd2Frame)==0x20);
+static_assert(sizeof(Ps4Vd2Output)==0x38&&offsetof(Ps4Vd2Output,buffer)==0x20);
+
+namespace opennow::video {
+namespace {
+constexpr int wbOnion=0,wcGarlic=3;          // CPU-cached / GPU-only memory types
+constexpr int cpuGpuRw=0x33,cpuWriteGpuRw=0x32;
+constexpr std::uint32_t videodec2Module=0xCF,avcCodec=1;
+std::size_t alignUp(std::uint64_t n,std::size_t to) noexcept {
+ if(n>std::numeric_limits<std::size_t>::max()-to)return 0;
+ return (static_cast<std::size_t>(n)+to-1)&~(to-1);
+}
+void flushLines(const void* at,std::size_t bytes) noexcept {
+ auto* p=static_cast<const std::uint8_t*>(at);
+ for(std::size_t n=0;n<bytes;n+=64)__builtin_ia32_clflush(p+n);
+ __builtin_ia32_mfence();
+}
+void note(const char* text) noexcept { opennow_media_note(text); }
+}
+
+bool Ps4VideoDecoder::allocate(std::size_t bytes,int type,int protection,std::size_t alignment,Memory& mem) noexcept {
+ if(!bytes)return true;
+ std::int64_t start=-1;
+ int rc=sceKernelAllocateDirectMemory(0,sceKernelGetDirectMemorySize(),bytes,alignment,type,&start);
+ if(rc)return fail(rc);
+ void* pointer=nullptr;
+ rc=sceKernelMapDirectMemory(&pointer,bytes,protection,0,start,alignment);
+ if(rc||!pointer){sceKernelReleaseDirectMemory(start,bytes);return fail(rc?rc:-1);}
+ mem={pointer,bytes,start};return true;
+}
+void Ps4VideoDecoder::release(Memory& mem) noexcept {
+ if(mem.address)sceKernelMunmap(mem.address,mem.bytes);
+ if(mem.start>=0)sceKernelReleaseDirectMemory(mem.start,mem.bytes);
+ mem={};
+}
+
+bool Ps4VideoDecoder::open(unsigned width,unsigned height,unsigned fps) noexcept {
+ close();error_=0;notes_=0;
+ const auto mode=nativeMode(NativeCodec::h264,width,height,fps);
+ if(!mode)return fail(-2);
+ static const int loaded=sceSysmoduleLoadModule(videodec2Module);
+ char text[256];
+ if(loaded){std::snprintf(text,sizeof(text),"HWDEC module load rc=%x",loaded);note(text);return fail(loaded);}
+ Ps4Vd2ComputeMemory compute{};compute.size=sizeof(compute);
+ int rc=sceVideodec2QueryComputeMemoryInfo(&compute);
+ if(rc||!allocate(alignUp(compute.cpuGpuSize,0x4000),wbOnion,cpuGpuRw,0x4000,compute_)){
+  std::snprintf(text,sizeof(text),"HWDEC compute memory rc=%x error=%x size=%llu",rc,error_,static_cast<unsigned long long>(compute.cpuGpuSize));note(text);
+  close();return fail(rc?rc:error_);
+ }
+ compute.cpuGpu=compute_.address;compute.cpuGpuSize=compute_.bytes;
+ Ps4Vd2ComputeConfig queueConfig{};queueConfig.size=sizeof(queueConfig);
+ rc=sceVideodec2AllocateComputeQueue(&queueConfig,&compute,&queue_);
+ if(rc||!queue_){queue_=nullptr;std::snprintf(text,sizeof(text),"HWDEC compute queue rc=%x",rc);note(text);close();return fail(rc?rc:-1);}
+
+ Ps4Vd2DecoderConfig config{};config.size=sizeof(config);
+ config.codecType=avcCodec;config.profile=mode->profile;config.maxLevel=mode->level;
+ config.maxWidth=static_cast<std::int32_t>(mode->visible_width);config.maxHeight=static_cast<std::int32_t>(mode->coded_height);
+ config.maxDpbFrames=static_cast<std::int32_t>(nativeDpbFrames(*mode));config.pipelineDepth=1;
+ config.computeQueue=reinterpret_cast<std::uint64_t>(queue_);config.cpuAffinity=0x3f;config.cpuPriority=-1;
+ config.optimizeProgressive=1;
+ Ps4Vd2DecoderMemory memory{};memory.size=sizeof(memory);
+ // The resource type the PS4 library wants is not documented publicly; try both.
+ for(std::uint32_t resource:{1u,0u}) {
+  config.resourceType=resource;memory={};memory.size=sizeof(memory);
+  rc=sceVideodec2QueryDecoderMemoryInfo(&config,&memory);
+  std::snprintf(text,sizeof(text),"HWDEC query resource=%u rc=%x cpu=%llu gpu=%llu shared=%llu frame=%llu align=%u",resource,rc,
+   static_cast<unsigned long long>(memory.cpuSize),static_cast<unsigned long long>(memory.gpuSize),static_cast<unsigned long long>(memory.cpuGpuSize),
+   static_cast<unsigned long long>(memory.maxFrameSize),memory.frameAlignment);note(text);
+  if(!rc)break;
+ }
+ if(rc){close();return fail(rc);}
+ const std::size_t frameAlign=memory.frameAlignment>0x4000?memory.frameAlignment:0x4000;
+ if(frameAlign&(frameAlign-1)){close();return fail(-3);}
+ cpuBytes_=alignUp(memory.cpuSize,0x4000);frameBytes_=alignUp(memory.maxFrameSize,frameAlign);
+ const std::size_t minimum=std::size_t(mode->pitch_components)*mode->coded_height*3/2;
+ if(!frameBytes_||frameBytes_<minimum){close();return fail(-4);}
+ if(cpuBytes_){
+  rc=sceKernelMapNamedFlexibleMemory(&cpu_,cpuBytes_,3,0,"OpenNowVdecCpu");
+  if(rc||!cpu_){cpu_=nullptr;close();return fail(rc?rc:-1);}
+ }
+ memory.cpu=cpu_;memory.cpuSize=cpuBytes_;
+ // Output frames are read by the CPU: cached (WB onion), flushed before each read.
+ if(!allocate(alignUp(memory.gpuSize,0x4000),wcGarlic,cpuWriteGpuRw,0x4000,gpu_)||
+    !allocate(alignUp(memory.cpuGpuSize,0x4000),wbOnion,cpuGpuRw,0x4000,shared_)||
+    !allocate(inputCapacity,wbOnion,cpuGpuRw,0x4000,input_)||
+    !allocate(frameBytes_*slots,wbOnion,cpuGpuRw,frameAlign,pictures_)){
+  const int saved=error_;std::snprintf(text,sizeof(text),"HWDEC direct memory rc=%x",saved);note(text);close();return fail(saved);
+ }
+ memory.gpu=gpu_.address;memory.gpuSize=gpu_.bytes;memory.cpuGpu=shared_.address;memory.cpuGpuSize=shared_.bytes;
+ rc=sceVideodec2CreateDecoder(&config,&memory,&decoder_);
+ std::snprintf(text,sizeof(text),"HWDEC create rc=%x %ux%u (coded %u) level=%u dpb=%u frame=%zu",rc,mode->visible_width,mode->visible_height,mode->coded_height,mode->level,nativeDpbFrames(*mode),frameBytes_);note(text);
+ if(rc||!decoder_){decoder_=nullptr;close();return fail(rc?rc:-1);}
+ visibleHeight_=height;
+ return reset();
+}
+
+Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size_t bytes,std::uint64_t pts,Picture& out) noexcept {
+ out={};
+ if(!decoder_||!au||!bytes||bytes>inputCapacity){fail(-5);return Result::error;}
+ unsigned offered=slots;
+ for(unsigned i=0;i<slots;++i)if(pool_[i]==Slot::free){offered=i;break;}
+ if(offered==slots){fail(-6);return Result::error;}
+ std::memcpy(input_.address,au,bytes);
+ flushLines(input_.address,bytes);
+ Ps4Vd2Input input{};input.size=sizeof(input);input.au=input_.address;input.auSize=bytes;input.pts=pts;input.dts=UINT64_MAX;
+ Ps4Vd2Frame frame{};frame.size=sizeof(frame);frame.buffer=slotAddress(offered);frame.bufferSize=frameBytes_;
+ Ps4Vd2Output output{};output.size=sizeof(output);
+ int rc=sceVideodec2Decode(decoder_,&input,&frame,&output);
+ bool accepted=frame.accepted,flushed=false;
+ // Pipeline depth one: take the picture now instead of one access unit later.
+ if(!rc&&!output.error&&!output.valid){
+  flushed=true;output={};output.size=sizeof(output);
+  rc=sceVideodec2Flush(decoder_,&frame,&output);accepted=accepted||frame.accepted;
+ }
+ if(((rc||output.error)&&notes_<6)||(output.valid&&notes_<2)) {
+  ++notes_;char text[300];
+  std::snprintf(text,sizeof(text),"HWDEC decode rc=%x flush=%d accepted=%u valid=%u error=%u count=%u codec=%u %ux%u pitch=%u pitchBytes=%u format=%u bytes=%llu",
+   rc,flushed,accepted,output.valid,output.error,output.pictureCount,output.codec,output.width,output.height,output.pitch,output.pitchBytes,output.frameFormat,
+   static_cast<unsigned long long>(output.bufferSize));note(text);
+ }
+ if(accepted)pool_[offered]=Slot::decoder;
+ if(rc||output.error){fail(rc?rc:-7);return Result::error;}
+ if(!output.valid)return Result::none;
+ unsigned returned=slots;
+ for(unsigned i=0;i<slots;++i)if(output.buffer==slotAddress(i)){returned=i;break;}
+ const unsigned pitch=output.pitchBytes?output.pitchBytes:output.pitch;
+ // Only linear NV12 (format 0) is read here; anything else falls back to software.
+ if(returned==slots||output.frameFormat!=0||!pitch||output.width<16||output.height<16||
+    std::size_t(pitch)*output.height*3/2>frameBytes_){fail(-8);return Result::error;}
+ const std::size_t planes=std::size_t(pitch)*output.height*3/2;
+ flushLines(output.buffer,planes);   // drop stale cached lines from this slot's last use
+ pool_[returned]=Slot::picture;
+ const auto* base=static_cast<const std::uint8_t*>(output.buffer);
+ out={base,base+std::size_t(pitch)*output.height,output.width,visibleHeight_&&visibleHeight_<output.height?visibleHeight_:output.height,pitch,returned};
+ return Result::picture;
+}
+
+void Ps4VideoDecoder::release(const Picture& picture) noexcept {
+ if(picture.slot<slots&&pool_[picture.slot]==Slot::picture)pool_[picture.slot]=Slot::free;
+}
+
+bool Ps4VideoDecoder::reset() noexcept {
+ if(!decoder_)return fail(-1);
+ const int rc=sceVideodec2Reset(decoder_);
+ if(rc){char text[80];std::snprintf(text,sizeof(text),"HWDEC reset rc=%x",rc);note(text);return fail(rc);}
+ pool_={};return true;
+}
+
+void Ps4VideoDecoder::close() noexcept {
+ if(decoder_){sceVideodec2DeleteDecoder(decoder_);decoder_=nullptr;}
+ if(queue_){sceVideodec2ReleaseComputeQueue(queue_);queue_=nullptr;}
+ release(pictures_);release(input_);release(shared_);release(gpu_);release(compute_);
+ if(cpu_)sceKernelMunmap(cpu_,cpuBytes_);
+ cpu_=nullptr;cpuBytes_=frameBytes_=0;visibleHeight_=0;pool_={};
+}
+}

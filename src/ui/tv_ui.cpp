@@ -1095,6 +1095,10 @@ void cachePane(Canvas& c, const Model& m) {
     rowText(c,rowsX,y,84,"Performance log","Writes frame times to /data/opennow/ui-perf.log. Leave off unless testing.");
     toggle(c,m,1,rx,y+42,m.perfLog);
     y+=88;
+    rowFrame(c,m,rowsX,y,rowsW,84,m.settingsContent&&m.settingsRow==3);
+    rowText(c,rowsX,y,84,"Hardware video decoder","Decodes H.264 on the PS4\xE2\x80\x99s video hardware; software if it fails. Applies to the next stream.");
+    toggle(c,m,7,rx,y+42,m.hwDecode);
+    y+=88;
 #endif
     y+=20;
     if(m.settings.cacheSaveError){std::snprintf(line,sizeof(line),"Couldn\xE2\x80\x99t save this choice on this PS4 \xC2\xB7 error %d",m.settings.cacheSaveError);dot(c,rowsX+30,y+12,coral);label(c,Face::bold,16,rowsX+46,y+12,line,coral);}
@@ -1859,7 +1863,7 @@ unsigned settingsRows(SettingsPane pane) noexcept {
     case SettingsPane::stream: return static_cast<unsigned>(StreamRow::count);
     case SettingsPane::controller: return static_cast<unsigned>(ControllerRow::count);
 #ifdef OPENNOW_PS4
-    case SettingsPane::cache: return 3;
+    case SettingsPane::cache: return 4;
 #else
     case SettingsPane::cache: return 2;
 #endif
