@@ -16,10 +16,15 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/log.h>
 #include <libswscale/swscale.h>
+#include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
 // FFmpeg 7.0 FFCodec starts with its public AVCodec, pinned by PacBrew.
 extern const AVCodec ff_h264_decoder;
 int scePthreadCreate(void**,const void*,void*(*)(void*),void*,const char*);
 int scePthreadJoin(void*,void**);
+void* scePthreadSelf();
+int scePthreadSetprio(void*,int);
+int scePthreadGetprio(void*,int*);
 int sceKernelUsleep(unsigned);
 unsigned long long sceKernelGetProcessTime();
 }
@@ -80,6 +85,12 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
 #endif
  codec_=avcodec_alloc_context3(decoder);if(!codec_)return false;
 #ifdef OPENNOW_PS4
+ // The calling (network) thread runs above the default priority; FFmpeg's frame threads
+ // inherit it, so open the decoder at 700 and keep busy decode threads below it.
+ int callerPriority=700;const bool havePriority=scePthreadGetprio(scePthreadSelf(),&callerPriority)==0;
+ if(havePriority)scePthreadSetprio(scePthreadSelf(),700);
+#endif
+#ifdef OPENNOW_PS4
  // GFN sends one slice per frame: slice threading decodes on a single Jaguar core.
  // Frame threading spreads frames over cores (LOW_DELAY would turn it off) at the
  // cost of (threads-1) frames of latency.
@@ -87,9 +98,25 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
 #else
  codec_->thread_count=3;codec_->thread_type=FF_THREAD_SLICE;codec_->flags|=AV_CODEC_FLAG_LOW_DELAY;
 #endif
+#ifdef OPENNOW_PS4
+ const int opened=avcodec_open2(codec_,decoder,nullptr);
+ if(havePriority)scePthreadSetprio(scePthreadSelf(),callerPriority);
+ if(opened<0){stop();return false;}
+#else
  if(avcodec_open2(codec_,decoder,nullptr)<0){stop();return false;}
+#endif
  }
+#ifdef OPENNOW_PS4
+ bool framesReady=true;
+ // Allocated once and kept: the screen thread copies a picture without holding a lock, so
+ // a stream ending mid-copy must never free it.
+ for(auto*& buffer:frames_){if(!buffer)buffer=static_cast<std::uint32_t*>(std::aligned_alloc(64,1920*1080*4));framesReady=framesReady&&buffer;}
+ pendingFrame_=av_frame_alloc();framesReady=framesReady&&pendingFrame_;
+ pthread_mutex_lock(&frameLock_);front_=ready_=-1;pthread_mutex_unlock(&frameLock_);
+ pending_={};converting_=false;convertSkipped=0;convertUs=0;convertMaxUs=0;presentUs=0;presentMaxUs=0;conversions=0;
+#else
  if(!settings_.hardware())pixels_=static_cast<std::uint32_t*>(std::calloc(1920*1080,4));
+#endif
 #ifdef OPENNOW_PS4
  ps4Hardware_=false;
  // Crash guard: the marker stays only if a hardware start never came back.
@@ -110,16 +137,31 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
 #else
  const bool queueReady=compressed_.open(settings_.hardware()?8:2,cap,AV_INPUT_BUFFER_PADDING_SIZE);
 #endif
+ #ifdef OPENNOW_PS4
+ if(!framesReady||!queueReady){stop();return false;}
+ #else
  if((!settings_.hardware()&&!pixels_)||!queueReady){stop();return false;}
+ #endif
  if(!audioOutput_.open(requestedAudioChannels)||!audioReceiver_.open(audioOutput_.channels())){stop();return false;}
  running_=true;
  if(scePthreadCreate(&videoThread_,nullptr,decode,this,"opennow-video")||scePthreadCreate(&audioThread_,nullptr,output,this,"opennow-audio")){stop();return false;}
+ #ifdef OPENNOW_PS4
+ if(scePthreadCreate(&convertThread_,nullptr,convert,this,"opennow-convert")){stop();return false;}
+ #endif
  return true;
 }
 void Media::stop() noexcept {
  running_=false;pthread_cond_broadcast(&wake_);
+ #ifdef OPENNOW_PS4
+ pthread_mutex_lock(&convertLock_);pthread_cond_broadcast(&convertWake_);pthread_mutex_unlock(&convertLock_);
+ #endif
  if(videoThread_){scePthreadJoin(videoThread_,nullptr);videoThread_=nullptr;}
  if(audioThread_){scePthreadJoin(audioThread_,nullptr);audioThread_=nullptr;}
+ #ifdef OPENNOW_PS4
+ if(convertThread_){scePthreadJoin(convertThread_,nullptr);convertThread_=nullptr;}
+ pthread_mutex_lock(&convertLock_);dropPending();converting_=false;pthread_mutex_unlock(&convertLock_);
+ av_frame_free(&pendingFrame_);
+ #endif
  if(!audioOutput_.close())++audioOutputErrors;
  audioReceiver_.close();
  #ifdef OPENNOW_GPU
@@ -132,6 +174,9 @@ void Media::stop() noexcept {
  avcodec_free_context(&codec_);if(scaler_){sws_freeContext(scaler_);scaler_=nullptr;}
  compressed_.close();
  pthread_mutex_lock(&lock_);std::free(pixels_);pixels_=nullptr;fresh_=false;pthread_mutex_unlock(&lock_);
+ #ifdef OPENNOW_PS4
+ pthread_mutex_lock(&frameLock_);front_=ready_=-1;pthread_mutex_unlock(&frameLock_);
+ #endif
 }
 void Media::clearNativePending() noexcept {
  #ifdef OPENNOW_GPU
@@ -165,10 +210,112 @@ bool Media::video(const std::uint8_t* data,std::size_t size) noexcept {
  const bool queued=compressed_.push(data,size,sceKernelGetProcessTime(),keyframe);queueDepth=compressed_.size();if(queueDepth.load()>queuePeak.load())queuePeak=queueDepth.load();
  if(queued)pthread_cond_signal(&wake_);pthread_mutex_unlock(&lock_);return queued;
 }
+#ifdef OPENNOW_PS4
+namespace {
+void keepBuffer(void*,std::uint8_t*) {}
+void raisePriority(int priority) noexcept {scePthreadSetprio(scePthreadSelf(),priority);}
+}
+void Media::dropPending() noexcept {
+ if(pending_.kind==1)ps4Decoder_.release(pending_.picture);
+ else if(pending_.kind==2&&pendingFrame_)av_frame_unref(pendingFrame_);
+ pending_={};
+}
+void Media::drainConversion() noexcept {
+ pthread_mutex_lock(&convertLock_);
+ dropPending();
+ while(converting_)pthread_cond_wait(&convertWake_,&convertLock_);
+ pthread_mutex_unlock(&convertLock_);
+}
+void Media::handOff(int kind,const video::Ps4VideoDecoder::Picture* picture,AVFrame* frame,std::uint64_t epoch) noexcept {
+ pthread_mutex_lock(&convertLock_);
+ if(pending_.kind)++convertSkipped;
+ dropPending();
+ pending_.kind=kind;pending_.epoch=epoch;
+ if(kind==1)pending_.picture=*picture;else av_frame_move_ref(pendingFrame_,frame);
+ pthread_cond_broadcast(&convertWake_);
+ pthread_mutex_unlock(&convertLock_);
+}
+// YUV -> RGBA for the screen, on its own thread and on convertThreads cores (swscale's
+// slice threads), into the buffer neither shown nor waiting; never under lock_.
+void* Media::convert(void* context) {
+ auto& self=*static_cast<Media*>(context);
+ raisePriority(600);
+ AVFrame* working=av_frame_alloc();AVFrame* source=av_frame_alloc();AVFrame* target=av_frame_alloc();
+ SwsContext* scaler=nullptr;int key[7]{};bool threadedFailed=false;
+ while(working&&source&&target) {
+  pthread_mutex_lock(&self.convertLock_);
+  while(self.running_&&!self.pending_.kind)pthread_cond_wait(&self.convertWake_,&self.convertLock_);
+  if(!self.running_){pthread_mutex_unlock(&self.convertLock_);break;}
+  const Pending job=self.pending_;self.pending_={};
+  if(job.kind==2)av_frame_move_ref(working,self.pendingFrame_);
+  self.converting_=true;
+  pthread_mutex_unlock(&self.convertLock_);
+  int width=0,height=0,matrix=SWS_CS_ITU709;bool full=false;AVPixelFormat format=AV_PIX_FMT_NONE;
+  if(job.kind==1){width=static_cast<int>(job.picture.width);height=static_cast<int>(job.picture.height);format=AV_PIX_FMT_NV12;}
+  else{
+   width=working->width;height=working->height;format=static_cast<AVPixelFormat>(working->format);full=working->color_range==AVCOL_RANGE_JPEG;
+   if(working->colorspace==AVCOL_SPC_BT470BG||working->colorspace==AVCOL_SPC_SMPTE170M)matrix=SWS_CS_ITU601;
+  }
+  pthread_mutex_lock(&self.lock_);const bool current=self.recovery_.current(job.epoch);pthread_mutex_unlock(&self.lock_);
+  if(current&&width>0&&width<=1920&&height>0&&height<=1080) {
+   const auto viewport=video::fitVideoRect(width,height,1920,1080);
+   const int wanted[7]={width,height,static_cast<int>(format),static_cast<int>(viewport.width),static_cast<int>(viewport.height),matrix,full?1:0};
+   if(!scaler||std::memcmp(key,wanted,sizeof(key))) {
+    sws_freeContext(scaler);scaler=sws_alloc_context();
+    const int threads=threadedFailed?1:convertThreads;
+    if(scaler) {
+     av_opt_set_int(scaler,"srcw",width,0);av_opt_set_int(scaler,"srch",height,0);av_opt_set_int(scaler,"src_format",format,0);
+     av_opt_set_int(scaler,"dstw",viewport.width,0);av_opt_set_int(scaler,"dsth",viewport.height,0);av_opt_set_int(scaler,"dst_format",AV_PIX_FMT_RGBA,0);
+     av_opt_set_int(scaler,"sws_flags",SWS_FAST_BILINEAR,0);av_opt_set_int(scaler,"threads",threads,0);
+     if(sws_init_context(scaler,nullptr,nullptr)<0){sws_freeContext(scaler);scaler=nullptr;}
+    }
+    if(scaler){const auto* coefficients=sws_getCoefficients(matrix);sws_setColorspaceDetails(scaler,coefficients,full?1:0,coefficients,1,0,1<<16,1<<16);}
+    std::memcpy(key,wanted,sizeof(key));
+    const char* name=av_get_pix_fmt_name(format);
+    char note[160];std::snprintf(note,sizeof(note),"VIDEO converter %dx%d %s -> %dx%d threads=%d %s",width,height,name?name:"?",viewport.width,viewport.height,threads,scaler?"ready":"failed");opennow_media_note(note);
+   }
+   if(scaler) {
+    pthread_mutex_lock(&self.frameLock_);int index=0;while(index==self.front_||index==self.ready_)++index;pthread_mutex_unlock(&self.frameLock_);
+    auto* pixels=self.frames_[index];
+    const auto convertStart=sceKernelGetProcessTime();
+    if(viewport.width!=1920||viewport.height!=1080)std::fill_n(pixels,1920*1080,video::packedVideoBlack(false));
+    const AVFrame* input=working;
+    if(job.kind==1) {
+     source->format=AV_PIX_FMT_NV12;source->width=width;source->height=height;
+     source->data[0]=const_cast<std::uint8_t*>(job.picture.luma);source->data[1]=const_cast<std::uint8_t*>(job.picture.chroma);
+     source->linesize[0]=source->linesize[1]=static_cast<int>(job.picture.pitch);
+     source->buf[0]=av_buffer_create(source->data[0],static_cast<std::size_t>(job.picture.chroma-job.picture.luma)+std::size_t(job.picture.pitch)*job.picture.height/2,keepBuffer,nullptr,AV_BUFFER_FLAG_READONLY);
+     input=source;
+    }
+    target->format=AV_PIX_FMT_RGBA;target->width=viewport.width;target->height=viewport.height;
+    target->data[0]=reinterpret_cast<std::uint8_t*>(pixels+viewport.y*1920+viewport.x);target->linesize[0]=1920*4;
+    target->buf[0]=av_buffer_create(reinterpret_cast<std::uint8_t*>(pixels),std::size_t(1920)*1080*4,keepBuffer,nullptr,0);
+    int rc=-1;
+    if(!threadedFailed&&input->buf[0]&&target->buf[0]) {
+     rc=sws_scale_frame(scaler,target,input);
+     if(rc<0){threadedFailed=true;char note[120];std::snprintf(note,sizeof(note),"VIDEO threaded conversion failed (%d); single-threaded from now on",rc);opennow_media_note(note);}
+    }
+    if(rc<0)rc=sws_scale(scaler,input->data,input->linesize,0,height,target->data,target->linesize);
+    av_frame_unref(target);if(job.kind==1)av_frame_unref(source);
+    const auto spent=sceKernelGetProcessTime()-convertStart;self.convertUs+=spent;if(spent>self.convertMaxUs.load())self.convertMaxUs=spent;++self.conversions;
+    if(rc>=0){pthread_mutex_lock(&self.frameLock_);self.ready_=index;pthread_mutex_unlock(&self.frameLock_);}
+   }
+  }
+  if(job.kind==1)self.ps4Decoder_.release(job.picture);else av_frame_unref(working);
+  pthread_mutex_lock(&self.convertLock_);self.converting_=false;pthread_cond_broadcast(&self.convertWake_);pthread_mutex_unlock(&self.convertLock_);
+ }
+ sws_freeContext(scaler);av_frame_free(&working);av_frame_free(&source);av_frame_free(&target);
+ return nullptr;
+}
+#endif
 void* Media::decode(void* context) {
  auto& self=*static_cast<Media*>(context);auto* packet=av_packet_alloc();auto* frame=av_frame_alloc();
  if(!packet||!frame){av_packet_free(&packet);av_frame_free(&frame);return nullptr;}
  std::uint64_t decoderEpoch=UINT64_MAX;int colourKey=-1;
+#ifdef OPENNOW_PS4
+ // Above the converter and the UI's bulk work, below the network thread.
+ raisePriority(520);(void)colourKey;
+#endif
 #ifdef OPENNOW_GPU
  video::HevcHeaders headers;unsigned headerLogs=0;
  std::uint64_t lastNativeInput=0;
@@ -267,7 +414,7 @@ void* Media::decode(void* context) {
  #endif
 #ifdef OPENNOW_PS4
   if(self.ps4Hardware_.load()){
-   if(decoderEpoch!=packetEpoch){self.ps4Decoder_.reset();decoderEpoch=packetEpoch;}
+   if(decoderEpoch!=packetEpoch){self.drainConversion();self.ps4Decoder_.reset();decoderEpoch=packetEpoch;}
    if(video::Recovery::hasIdr(data,size))++self.idrFrames;
    video::Ps4VideoDecoder::Picture picture;
    const auto hardwareStart=sceKernelGetProcessTime();
@@ -275,31 +422,11 @@ void* Media::decode(void* context) {
    {const auto spent=sceKernelGetProcessTime()-hardwareStart;++self.decodeCalls;self.decodeUs+=spent;if(spent>self.decodeMaxUs.load())self.decodeMaxUs=spent;}
    if(result==video::Ps4VideoDecoder::Result::error){
     char note[120];std::snprintf(note,sizeof(note),"HWDEC failed (error %x); switching to software decoding",self.ps4Decoder_.error());opennow_media_note(note);
-    self.ps4Decoder_.close();self.ps4Hardware_=false;decoderEpoch=UINT64_MAX;self.requireKeyframe();continue;
+    self.drainConversion();self.ps4Decoder_.close();self.ps4Hardware_=false;decoderEpoch=UINT64_MAX;self.requireKeyframe();continue;
    }
    if(result==video::Ps4VideoDecoder::Result::picture){
-    const auto viewport=video::fitVideoRect(static_cast<int>(picture.width),static_cast<int>(picture.height),1920,1080);
-    auto* previousScaler=self.scaler_;
-    self.scaler_=sws_getCachedContext(self.scaler_,static_cast<int>(picture.width),static_cast<int>(picture.height),AV_PIX_FMT_NV12,viewport.width,viewport.height,AV_PIX_FMT_RGBA,SWS_FAST_BILINEAR,nullptr,nullptr,nullptr);
-    if(self.scaler_){
-     if(self.scaler_!=previousScaler||colourKey!=-2) {
-      // GFN's H.264 is BT.709 limited range.
-      const auto* coefficients=sws_getCoefficients(SWS_CS_ITU709);
-      sws_setColorspaceDetails(self.scaler_,coefficients,0,coefficients,1,0,1<<16,1<<16);colourKey=-2;
-     }
-     pthread_mutex_lock(&self.lock_);
-     if(self.recovery_.current(packetEpoch)){
-      const auto convertStart=sceKernelGetProcessTime();
-      if(viewport.width!=1920||viewport.height!=1080)std::fill_n(self.pixels_,1920*1080,video::packedVideoBlack(false));
-      const std::uint8_t* src[]={picture.luma,picture.chroma};const int srcStride[]={static_cast<int>(picture.pitch),static_cast<int>(picture.pitch)};
-      std::uint8_t* dst[]={reinterpret_cast<std::uint8_t*>(self.pixels_+viewport.y*1920+viewport.x)};int stride[]={1920*4};
-      sws_scale(self.scaler_,src,srcStride,0,static_cast<int>(picture.height),dst,stride);self.fresh_=true;++self.frames;
-      const auto convertTime=sceKernelGetProcessTime()-convertStart;++self.gpuCalls;self.gpuUs+=convertTime;if(convertTime>self.gpuMaxUs.load())self.gpuMaxUs=convertTime;
-     }
-     pthread_mutex_unlock(&self.lock_);
-    }
-    self.decodedWidth=static_cast<int>(picture.width);self.decodedHeight=static_cast<int>(picture.height);
-    self.ps4Decoder_.release(picture);
+    ++self.frames;self.decodeError=0;self.decodedWidth=static_cast<int>(picture.width);self.decodedHeight=static_cast<int>(picture.height);
+    self.handOff(1,&picture,nullptr,packetEpoch);
    }
    continue;
   }
@@ -321,12 +448,11 @@ void* Media::decode(void* context) {
    }
    self.decodedWidth=frame->width;self.decodedHeight=frame->height;
    if(frame->width<=0||frame->width>1920||frame->height<=0||frame->height>1080){++self.dropped;av_frame_unref(frame);continue;}
-   const auto viewport=video::fitVideoRect(frame->width,frame->height,1920,1080);
 #ifdef OPENNOW_PS4
-   const int scaleFlags=SWS_FAST_BILINEAR;
-#else
-   const int scaleFlags=SWS_BILINEAR;
+   ++self.frames;self.decodeError=0;self.handOff(2,nullptr,frame,packetEpoch);av_frame_unref(frame);continue;
 #endif
+   const auto viewport=video::fitVideoRect(frame->width,frame->height,1920,1080);
+   const int scaleFlags=SWS_BILINEAR;
    auto* previousScaler=self.scaler_;
    self.scaler_=sws_getCachedContext(self.scaler_,frame->width,frame->height,static_cast<AVPixelFormat>(frame->format),viewport.width,viewport.height,AV_PIX_FMT_RGBA,scaleFlags,nullptr,nullptr,nullptr);
    if(self.scaler_){
@@ -360,6 +486,9 @@ void Media::audio(const std::uint8_t* data,std::size_t size,std::uint16_t sequen
 }
 void* Media::output(void* context) {
  auto& self=*static_cast<Media*>(context);alignas(64) std::int16_t block[256*8];
+#ifdef OPENNOW_PS4
+ raisePriority(400);
+#endif
  while(self.running_){self.audioReceiver_.pop(block);self.updateAudioStats();
   if(self.audioOutput_.write(block)<0){++self.audioOutputErrors;sceKernelUsleep(5000);}
  }
@@ -376,6 +505,20 @@ bool Media::draw(ps5::demo::Canvas& c,bool redraw) noexcept {
   if(drawn)++presented;else{decodeError=-1002;requireKeyframe();}return drawn;
  }
  #endif
+ #ifdef OPENNOW_PS4
+ pthread_mutex_lock(&frameLock_);
+ bool fresh=false;
+ if(ready_>=0){front_=ready_;ready_=-1;fresh=true;}
+ const int index=front_;
+ pthread_mutex_unlock(&frameLock_);
+ if(index<0||(!fresh&&!redraw))return false;
+ const auto presentStart=sceKernelGetProcessTime();
+ c.image(0,0,1920,1080,frames_[index]);
+ const auto spent=sceKernelGetProcessTime()-presentStart;presentUs+=spent;if(spent>presentMaxUs.load())presentMaxUs=spent;
+ if(fresh)++presented;
+ return true;
+ #else
  pthread_mutex_lock(&lock_);const bool changed=(fresh_||redraw)&&pixels_;if(changed){c.image(0,0,1920,1080,pixels_);if(fresh_)++presented;fresh_=false;}pthread_mutex_unlock(&lock_);return changed;
+ #endif
 }
 }

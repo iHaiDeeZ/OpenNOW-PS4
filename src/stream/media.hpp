@@ -28,6 +28,11 @@ public:
  bool hardwareVideo() const noexcept {return settings_.hardware();}
 #ifdef OPENNOW_PS4
  bool ps4Hardware() const noexcept {return ps4Hardware_.load();}
+ video::Ps4VideoDecoder::Timing ps4Timing() const noexcept {return ps4Decoder_.timing();}
+ // Pictures decoded but never converted because a newer one arrived first.
+ std::atomic_uint convertSkipped{0};
+ std::atomic<std::uint64_t> convertUs{0},convertMaxUs{0},presentUs{0},presentMaxUs{0};std::atomic_uint conversions{0};
+ static constexpr int convertThreads=4;
 #endif
  std::atomic_uint frames{0},dropped{0},videoUnits{0},audioPackets{0},audioErrors{0},audioRecovered{0},audioConcealed{0},audioUnderruns{0},queueDrops{0},corruptFrames{0},recoveryResets{0},idrFrames{0};
  std::atomic_uint presented{0};
@@ -65,6 +70,19 @@ private:
 #endif
 #ifdef OPENNOW_PS4
  video::Ps4VideoDecoder ps4Decoder_;std::atomic_bool ps4Hardware_{false};
+ // Decode thread -> converter thread: one pending picture, newest wins. The decoder
+ // keeps every access unit (H.264 references need them); only display can skip.
+ struct Pending { int kind=0; video::Ps4VideoDecoder::Picture picture{}; std::uint64_t epoch=0; };   // kind 1 hardware, 2 FFmpeg frame
+ static void* convert(void*);
+ void handOff(int kind,const video::Ps4VideoDecoder::Picture*,AVFrame*,std::uint64_t epoch) noexcept;
+ void dropPending() noexcept;        // convertLock_ held
+ void drainConversion() noexcept;    // decode thread, before a decoder reset or close
+ pthread_mutex_t convertLock_=PTHREAD_MUTEX_INITIALIZER;pthread_cond_t convertWake_=PTHREAD_COND_INITIALIZER;
+ Pending pending_{};AVFrame* pendingFrame_=nullptr;bool converting_=false;void* convertThread_=nullptr;
+ // Three RGBA pictures: the one the screen shows, the newest finished one, and the one
+ // being written. frameLock_ guards only the two indices, never a copy.
+ std::uint32_t* frames_[3]{};int front_=-1,ready_=-1;
+ pthread_mutex_t frameLock_=PTHREAD_MUTEX_INITIALIZER;
 #endif
  AVCodecContext* codec_=nullptr;SwsContext* scaler_=nullptr;
 };

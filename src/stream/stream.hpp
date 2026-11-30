@@ -53,6 +53,7 @@ private:
  bool failed_=false,runtimeReady_=false,answerSent_=false,inputReady_=false;std::vector<std::string> candidates_,remoteCandidates_;
  std::string candidateMid_;int candidateMLine_=0;
  std::uint64_t nextHeartbeat_=0,started_=0,lastInput_=0,nextChannelAttempt_=0;
+ std::uint64_t statusAt_=0;unsigned statusBytes_=0;
  unsigned channelRequests_=0;
  bool handshakeReceived_=false;
  std::uint64_t handshakeAt_=0;

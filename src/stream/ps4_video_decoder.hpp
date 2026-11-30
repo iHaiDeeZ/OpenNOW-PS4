@@ -5,6 +5,7 @@
 // and are converted with swscale. All calls belong to the video decode thread.
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -29,8 +30,13 @@ public:
  void close() noexcept;
  bool active() const noexcept { return decoder_!=nullptr; }
  int error() const noexcept { return error_; }
+ // Where the decode thread's time goes (microseconds, sums and maxima).
+ struct Timing { std::uint64_t pictures=0,copyUs=0,decodeUs=0,decodeMaxUs=0,flushUs=0,flushMaxUs=0,flushCalls=0,linesUs=0; };
+ Timing timing() const noexcept { return timing_; }
 private:
  struct Memory { void* address=nullptr; std::size_t bytes=0; std::int64_t start=-1; };
+ // Slots move free -> decoder/picture on the decode thread; release() may run on the
+ // converter thread, so each state is atomic.
  enum class Slot : std::uint8_t { free, decoder, picture };
  static constexpr unsigned slots=6;
  static constexpr std::size_t inputCapacity=4*1024*1024;
@@ -48,6 +54,8 @@ private:
  unsigned visibleHeight_=0;
  int error_=0;
  unsigned notes_=0;
- std::array<Slot,slots> pool_{};
+ std::array<std::atomic<Slot>,slots> pool_{};
+ Timing timing_{};
+ void clearPool() noexcept { for(auto& slot:pool_)slot.store(Slot::free); }
 };
 }

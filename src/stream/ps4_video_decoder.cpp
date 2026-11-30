@@ -60,6 +60,7 @@ const char* sceKernelGetFsSandboxRandomWord();
 int sceKernelIsNeoMode();
 int sceKernelLoadStartModule(const char*,std::size_t,const void*,std::uint32_t,void*,int*);
 void opennow_media_note(const char*);
+unsigned long long sceKernelGetProcessTime();
 }
 static_assert(sizeof(Ps4Vd2DecoderConfig)==0x48&&offsetof(Ps4Vd2DecoderConfig,extra)==0x40);
 static_assert(sizeof(Ps4Vd2DecoderMemory)==0x48);
@@ -101,7 +102,7 @@ void Ps4VideoDecoder::release(Memory& mem) noexcept {
 }
 
 bool Ps4VideoDecoder::open(unsigned width,unsigned height,unsigned fps) noexcept {
- close();error_=0;notes_=0;
+ close();error_=0;notes_=0;timing_={};
  const auto mode=nativeMode(NativeCodec::h264,width,height,fps);
  if(!mode)return fail(-2);
  char text[256];
@@ -178,19 +179,25 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
  out={};
  if(!decoder_||!au||!bytes||bytes>inputCapacity){fail(-5);return Result::error;}
  unsigned offered=slots;
- for(unsigned i=0;i<slots;++i)if(pool_[i]==Slot::free){offered=i;break;}
+ for(unsigned i=0;i<slots;++i)if(pool_[i].load()==Slot::free){offered=i;break;}
  if(offered==slots){fail(-6);return Result::error;}
+ auto stage=sceKernelGetProcessTime();
  std::memcpy(input_.address,au,bytes);
  flushLines(input_.address,bytes);
+ timing_.copyUs+=sceKernelGetProcessTime()-stage;
  Ps4Vd2Input input{};input.size=sizeof(input);input.au=input_.address;input.auSize=bytes;input.pts=pts;input.dts=UINT64_MAX;
  Ps4Vd2Frame frame{};frame.size=sizeof(frame);frame.buffer=slotAddress(offered);frame.bufferSize=frameBytes_;
  Ps4Vd2Output output{};output.size=sizeof(output);
+ stage=sceKernelGetProcessTime();
  int rc=sceVideodec2Decode(decoder_,&input,&frame,&output);
+ {const auto spent=sceKernelGetProcessTime()-stage;timing_.decodeUs+=spent;if(spent>timing_.decodeMaxUs)timing_.decodeMaxUs=spent;}
  bool accepted=frame.accepted,flushed=false;
  // Pipeline depth one: take the picture now instead of one access unit later.
  if(!rc&&!output.error&&!output.valid){
   flushed=true;output={};output.size=sizeof(output);
+  stage=sceKernelGetProcessTime();
   rc=sceVideodec2Flush(decoder_,&frame,&output);accepted=accepted||frame.accepted;
+  const auto spent=sceKernelGetProcessTime()-stage;timing_.flushUs+=spent;++timing_.flushCalls;if(spent>timing_.flushMaxUs)timing_.flushMaxUs=spent;
  }
  if(((rc||output.error)&&notes_<6)||(output.valid&&notes_<2)) {
   ++notes_;char text[300];
@@ -198,7 +205,7 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
    rc,flushed,accepted,output.valid,output.error,output.pictureCount,output.codec,output.width,output.height,output.pitch,output.pitchBytes,output.frameFormat,
    static_cast<unsigned long long>(output.bufferSize));note(text);
  }
- if(accepted)pool_[offered]=Slot::decoder;
+ if(accepted)pool_[offered].store(Slot::decoder);
  if(rc||output.error){fail(rc?rc:-7);return Result::error;}
  if(!output.valid)return Result::none;
  unsigned returned=slots;
@@ -208,22 +215,24 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
  if(returned==slots||output.frameFormat!=0||!pitch||output.width<16||output.height<16||
     std::size_t(pitch)*output.height*3/2>frameBytes_){fail(-8);return Result::error;}
  const std::size_t planes=std::size_t(pitch)*output.height*3/2;
+ stage=sceKernelGetProcessTime();
  flushLines(output.buffer,planes);   // drop stale cached lines from this slot's last use
- pool_[returned]=Slot::picture;
+ timing_.linesUs+=sceKernelGetProcessTime()-stage;++timing_.pictures;
+ pool_[returned].store(Slot::picture);
  const auto* base=static_cast<const std::uint8_t*>(output.buffer);
  out={base,base+std::size_t(pitch)*output.height,output.width,visibleHeight_&&visibleHeight_<output.height?visibleHeight_:output.height,pitch,returned};
  return Result::picture;
 }
 
 void Ps4VideoDecoder::release(const Picture& picture) noexcept {
- if(picture.slot<slots&&pool_[picture.slot]==Slot::picture)pool_[picture.slot]=Slot::free;
+ if(picture.slot<slots){auto expected=Slot::picture;pool_[picture.slot].compare_exchange_strong(expected,Slot::free);}
 }
 
 bool Ps4VideoDecoder::reset() noexcept {
  if(!decoder_)return fail(-1);
  const int rc=sceVideodec2Reset(decoder_);
  if(rc){char text[80];std::snprintf(text,sizeof(text),"HWDEC reset rc=%x",rc);note(text);return fail(rc);}
- pool_={};return true;
+ clearPool();return true;
 }
 
 void Ps4VideoDecoder::close() noexcept {
@@ -231,6 +240,6 @@ void Ps4VideoDecoder::close() noexcept {
  if(queue_){sceVideodec2ReleaseComputeQueue(queue_);queue_=nullptr;}
  release(pictures_);release(input_);release(shared_);release(gpu_);release(compute_);
  if(cpu_)sceKernelMunmap(cpu_,cpuBytes_);
- cpu_=nullptr;cpuBytes_=frameBytes_=0;visibleHeight_=0;pool_={};
+ cpu_=nullptr;cpuBytes_=frameBytes_=0;visibleHeight_=0;clearPool();
 }
 }

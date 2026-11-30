@@ -46,6 +46,8 @@ int scePthreadJoin(void*,void**);
 int scePadClose(int);
 int scePthreadCreate(void**,const void*,void* (*)(void*),void*,const char*);
 int scePthreadAttrInit(void**);
+void* scePthreadSelf();
+int scePthreadSetprio(void*,int);
 int scePthreadAttrSetstacksize(void**,std::size_t);
 int scePthreadAttrDestroy(void**);
 }
@@ -356,6 +358,12 @@ void publish(const opennow::View& v) {
     pthread_mutex_unlock(&viewMutex);
 }
 void* worker(void*) {
+#ifdef OPENNOW_PS4
+    // The PS4 runs equal priorities without turns. This thread receives the stream's packets and
+    // sends the controller state, so it runs above the decoder (520), the converter (600) and
+    // FFmpeg's threads (700).
+    scePthreadSetprio(scePthreadSelf(),480);
+#endif
     if (storageError!=0) {
         opennow::View v;v.state=State::failed;
         std::snprintf(v.message,sizeof(v.message),"Persistent storage unavailable (code %d)",storageError);
@@ -1387,6 +1395,10 @@ int main(int argc,char** argv) {
         scePthreadAttrDestroy(&attributes);
     }
     if(artResult==0)artCache=&cache;
+#ifdef OPENNOW_PS4
+    // The screen thread reads the controller once per frame: keep it ahead of video work.
+    scePthreadSetprio(scePthreadSelf(),470);
+#endif
     ps5::demo::run(draw,"OpenNOW PS4 prototype");
     cache.requestStop();
     tileCancel.store(true);

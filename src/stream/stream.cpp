@@ -46,7 +46,7 @@ constexpr ModifierKey modifierKeys[]={{modifierShift,0xa0,0x2a},{modifierCtrl,0x
 bool Stream::start(const Session& s,const char* device) {
  if(validateSettings(s.settings)!=SettingsError::none){stop();fail("Invalid stream settings");return false;}
  if((s.audioChannels!=2&&s.audioChannels!=6&&s.audioChannels!=8)||audio::requestedChannels(s.settings.audio_mode,s.audioChannels)!=s.audioChannels){stop();fail("Invalid audio channel request");return false;}
- stop();opennow_media_note("START " OPENNOW_VERSION);entropyFailed=false;session_=s;settings_=s.settings;name_=std::string("opennow-")+device;peerId_=ack_=0;remoteId_=1;answerSent_=inputReady_=false;nextHeartbeat_=started_=lastInput_=0;keyHeld_=false;mouseHeld_=0;keyUpAt_=nextKeyAt_=0;keyframeRequested_=0;candidates_.clear();lastVideoLoss_=0;
+ stop();opennow_media_note("START " OPENNOW_VERSION);entropyFailed=false;session_=s;settings_=s.settings;name_=std::string("opennow-")+device;peerId_=ack_=0;remoteId_=1;answerSent_=inputReady_=false;nextHeartbeat_=started_=lastInput_=0;statusAt_=0;statusBytes_=0;keyHeld_=false;mouseHeld_=0;keyUpAt_=nextKeyAt_=0;keyframeRequested_=0;candidates_.clear();lastVideoLoss_=0;
  qos_={};nextQos_=0;protocol_=2;channelRequests_=0;nextChannelAttempt_=0;handshakeReceived_=false;handshakeAt_=0;
  decodedFrames_=presentedFrames_=0;lastDecodedAt_=recoveryRequestedAt_=0;videoSeen_=false;sessionTimer_={};serverTermination_={};rumble_.reset();
  capture_.arm(OPENNOW_STORAGE_ROOT,settings_.codec()==VideoCodec::hevc,sceKernelGetProcessTime());
@@ -276,6 +276,20 @@ for(unsigned i=0;i<64;++i)if(!peer_connection_loop(pc_)||failed_)break;
      settings_.fps,settings_.hdr(),static_cast<int>(settings_.codec()),static_cast<unsigned long long>(t.copy_us),static_cast<unsigned long long>(t.publish_us),static_cast<unsigned long long>(t.decode_us),static_cast<unsigned long long>(t.flush_us),static_cast<unsigned long long>(t.decode_calls),static_cast<unsigned long long>(t.flush_calls),static_cast<unsigned long long>(t.blocked_attempts),static_cast<unsigned long long>(t.worker_mask),t.pipeline_depth,t.in_flight);
     std::fprintf(live,"audio_requested_channels=%u audio_channels=%u audio_api_output=%u audio_bytes=%u audio_samples=%u audio_queue_frames=%u audio_queue_peak=%u audio_dropped_frames=%u audio_output_errors=%u audio_recovered=%u audio_concealed=%u audio_underruns=%u audio_fec_attempts=%u audio_stereo_fallbacks=%u\n",
      session_.audioChannels,media_.audioChannels.load(),media_.audioCapacity(),media_.audioBytes.load(),media_.audioSamples.load(),media_.audioQueueFrames.load(),media_.audioQueuePeak.load(),media_.audioDroppedFrames.load(),media_.audioOutputErrors.load(),media_.audioRecovered.load(),media_.audioConcealed.load(),media_.audioUnderruns.load(),media_.audioFecAttempts.load(),media_.audioStereoFallbacks.load());
+#ifdef OPENNOW_PS4
+    {
+     // Where each frame's time goes, and the video bitrate since the last status write.
+     const auto h=media_.ps4Timing();const unsigned bytes=media_.videoBytes.load();
+     const auto span=statusAt_?now-statusAt_:0;const unsigned kbps=span?static_cast<unsigned>((bytes-statusBytes_)*8000ull/span):0;
+     statusAt_=now;statusBytes_=bytes;
+     std::fprintf(live,"hw=%d hw_pictures=%llu hw_copy_us=%llu hw_decode_us=%llu hw_decode_max_us=%llu hw_flush_us=%llu hw_flush_max_us=%llu hw_flush_calls=%llu hw_lines_us=%llu conversions=%u convert_us=%llu convert_max_us=%llu convert_skipped=%u convert_threads=%d present_us=%llu present_max_us=%llu video_kbps_recent=%u video_kbps_average=%llu\n",
+      media_.ps4Hardware(),static_cast<unsigned long long>(h.pictures),static_cast<unsigned long long>(h.copyUs),static_cast<unsigned long long>(h.decodeUs),static_cast<unsigned long long>(h.decodeMaxUs),
+      static_cast<unsigned long long>(h.flushUs),static_cast<unsigned long long>(h.flushMaxUs),static_cast<unsigned long long>(h.flushCalls),static_cast<unsigned long long>(h.linesUs),
+      media_.conversions.load(),static_cast<unsigned long long>(media_.convertUs.load()),static_cast<unsigned long long>(media_.convertMaxUs.load()),media_.convertSkipped.load(),Media::convertThreads,
+      static_cast<unsigned long long>(media_.presentUs.load()),static_cast<unsigned long long>(media_.presentMaxUs.load()),kbps,
+      now>started_?static_cast<unsigned long long>(bytes)*8000ull/(now-started_):0ull);
+    }
+#endif
     std::fclose(live);
    }
    if(!media_.frames&&now-keyframeRequested_>=2000000){peer_connection_request_video_keyframe(pc_);keyframeRequested_=now;}
