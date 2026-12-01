@@ -113,6 +113,9 @@ struct Model {
     const char* shortcutNote="";
     const char* streamNote=nullptr;     // shown on the connecting screen while streaming
     bool sessionUnplayable=false;       // the session's profile is beyond this console (failure screen)
+    bool videoStats=true;               // Settings > Storage > Video statistics
+    bool gpuDraw=true;                  // Settings > Display & audio > Draw the screen with the GPU (next start)
+    const char* screenDrawing="";       // what draws the screen in this run, and why
 };
 void render(ps5::demo::Canvas& canvas, const Model& model) noexcept;
 struct Overlay { const StreamKeyboard& keyboard; bool launcher; unsigned speed; bool inputReady; const char* server=""; const char* note=nullptr; };

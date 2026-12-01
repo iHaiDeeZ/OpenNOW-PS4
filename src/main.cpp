@@ -28,6 +28,9 @@
 #ifndef OPENNOW_HOST_PREVIEW
 #include "stream/stream.hpp"
 #endif
+#ifdef OPENNOW_PS4
+#include "stream/ps4_gpu_presenter.hpp"
+#endif
 #include "vendor/qrcodegen.h"
 #include <algorithm>
 #include <atomic>
@@ -262,6 +265,18 @@ void setPerfLog(bool enabled) noexcept {
     if(enabled){if(FILE* f=std::fopen(marker,"wb"))std::fclose(f);}
     else std::remove(marker);
 }
+// Settings > Storage > Video statistics: live-video.status and the GPU's frame timings. On unless
+// the marker video-stats.off says otherwise (live-video.status was always written before 00.16).
+bool videoStatsWanted=true;
+void setVideoStats(bool enabled) noexcept {
+    videoStatsWanted=enabled;opennow::ps4gpu::setStatistics(enabled);
+    const char* marker=opennow_storage_file("video-stats.off");
+    if(!enabled){if(FILE* f=std::fopen(marker,"wb"))std::fclose(f);std::remove(opennow_storage_file("live-video.status"));}
+    else std::remove(marker);
+}
+// Settings > Display & audio > Draw the screen with the GPU: applies when OpenNOW next starts.
+bool gpuDrawWanted=true;
+void setGpuDraw(bool enabled) noexcept {gpuDrawWanted=enabled;opennow::ps4gpu::setWanted(enabled);}
 #endif
 #ifdef OPENNOW_PS4
 // Settings > Input & controllers > End session shortcut: any set of buttons held together
@@ -1238,6 +1253,15 @@ bool draw(ps5::demo::Canvas& c) noexcept {
                         if(settingsRow==2&&(pressed&PS5_PAD_BUTTON_RIGHT))setPerfLog(true);
                         if(settingsRow==2&&(pressed&PS5_PAD_BUTTON_CROSS))setPerfLog(!perfLogWanted);
                         if(settingsRow==2&&(pressed&PS5_PAD_BUTTON_LEFT)){if(perfLogWanted)setPerfLog(false);else settingsContent=false;}
+                        if(settingsRow==3&&(pressed&PS5_PAD_BUTTON_RIGHT))setVideoStats(true);
+                        if(settingsRow==3&&(pressed&PS5_PAD_BUTTON_CROSS))setVideoStats(!videoStatsWanted);
+                        if(settingsRow==3&&(pressed&PS5_PAD_BUTTON_LEFT)){if(videoStatsWanted)setVideoStats(false);else settingsContent=false;}
+#endif
+#ifdef OPENNOW_PS4
+                    } else if(settingsPane==SettingsPane::display) {
+                        if(pressed&PS5_PAD_BUTTON_RIGHT)setGpuDraw(true);
+                        if(pressed&PS5_PAD_BUTTON_CROSS)setGpuDraw(!gpuDrawWanted);
+                        if(pressed&PS5_PAD_BUTTON_LEFT){if(gpuDrawWanted)setGpuDraw(false);else settingsContent=false;}
 #endif
                     } else {
                         if(pressed&PS5_PAD_BUTTON_LEFT)settingsContent=false;
@@ -1292,8 +1316,38 @@ bool draw(ps5::demo::Canvas& c) noexcept {
 #else
     const opennow::ui::Overlay overlayModel{keyboard,launcher.active,launcher.speed,inputReady,network.server};
 #endif
+#ifdef OPENNOW_PS4
+    // GPU presentation (stream/ps4_gpu_presenter.cpp): what the canvas holds over the video (0 nothing,
+    // 1 the overlay, 2 the stream note) and what the last frame showed (-1: a whole interface frame).
+    static int canvasLayer=0,shownLayer=-1;
+    static std::uint64_t layerAt=0;
+#endif
 #ifndef OPENNOW_HOST_PREVIEW
-    if(streaming!=previousStreaming){opennow::gpu::invalidateVideo();previousStreaming=streaming;}
+    if(streaming!=previousStreaming){
+        opennow::gpu::invalidateVideo();previousStreaming=streaming;
+#ifdef OPENNOW_PS4
+        opennow::ps4gpu::setVideo({});   // never the last stream's picture at the next one's start
+#endif
+    }
+#ifdef OPENNOW_PS4
+    if(streaming&&media.frames.load()&&media.gpuVideo()&&opennow::ps4gpu::active()) {
+        // The GPU draws the picture (Media::draw hands it the newest one). The canvas holds only what
+        // goes over it, premultiplied, transparent elsewhere; nothing is composited without a layer.
+        const int layer=overlay?1:noteOverVideo?2:0;
+        const bool fresh=media.draw(c,false);
+        // The overlay again when it changes and, for its live parts, ten times a second.
+        const bool redrawLayer=layer&&(layer!=canvasLayer||overlayChanged||(layer==1&&now-layerAt>=100000));
+        if(!fresh&&!redrawLayer&&layer==shownLayer)return false;
+        if(redrawLayer) {
+            c.clear(static_cast<ps5::demo::Color>(0));
+            if(layer==1)opennow::ui::renderOverlay(c,overlayModel);else opennow::ui::renderStreamNote(c,streamNote);
+            canvasLayer=layer;layerAt=now;
+        }
+        opennow::ps4gpu::setLayer(layer?opennow::ps4gpu::Layer::overlay:opennow::ps4gpu::Layer::none);
+        shownLayer=layer;
+        return true;
+    }
+#endif
     if(streaming&&media.frames.load()) {
         const bool hardware=media.hardwareVideo();
         if(hardware)opennow::gpu::setOverlay(overlay,overlayChanged);
@@ -1334,7 +1388,8 @@ bool draw(ps5::demo::Canvas& c) noexcept {
                                      disk.bytes==previousDisk.bytes&&disk.count==previousDisk.count&&disk.error==previousDisk.error);
 #ifdef OPENNOW_PS4
     static const char* previousNote=nullptr;static bool previousUnplayable=false;
-    const bool noteSame=previousNote==streamNote&&previousUnplayable==unplayable;
+    // (after a GPU-drawn stream frame the canvas holds the overlay, not this screen: draw it whole)
+    const bool noteSame=previousNote==streamNote&&previousUnplayable==unplayable&&shownLayer<0;
     previousNote=streamNote;previousUnplayable=unplayable;
 #else
     constexpr bool noteSame=true;
@@ -1355,12 +1410,16 @@ bool draw(ps5::demo::Canvas& c) noexcept {
 #endif
     const Section shownSection=screen==Screen::detail?detailSection:section;
     uiMotion.advance(now);
+#ifdef OPENNOW_PS4
+    opennow::ps4gpu::setLayer(opennow::ps4gpu::Layer::screen);canvasLayer=0;shownLayer=-1;
+#endif
     opennow::ui::render(c,{screen,shownSection,v,cv,lv,rv,defaults,launch,choices,choiceCount,detailChoice,
         browserFor(shownSection).focus,searchInput,shownSearch,output,streaming,settingsPane,settingsContent,settingsRow,confirmSignOut,
         settings,artCache,++artFrame,keyboard,inputReady,draft,caps,acceptSettings(draft),adjusted,numberEdit,
         numberEdit.open()&&acceptSettings(opennow::ui::applyEdit(numberEdit,draft)),disk,artworkWanted,confirmClear,proposal,confirmFixed,audio,detailAction,tile,&uiMotion,&network
 #ifdef OPENNOW_PS4
-        ,perfLogWanted,endShortcut,shortcutRecording,shortcutNote,streamNote,unplayable
+        ,perfLogWanted,endShortcut,shortcutRecording,shortcutNote,streamNote,unplayable,videoStatsWanted,gpuDrawWanted,
+        opennow::ps4gpu::status()
 #endif
         });
     return true;
@@ -1560,6 +1619,11 @@ int main(int argc,char** argv) {
     opennow::gpu::initialize();
 #ifdef OPENNOW_PS4
     if(FILE* f=std::fopen(opennow_storage_file("ui-perf.on"),"rb")){std::fclose(f);perfLogWanted=true;ps5::demo::setPerfLog(true);}
+    // Video statistics and GPU drawing are on unless a marker turned them off; ps5::demo::run starts
+    // the GPU presenter (or not) from these.
+    if(FILE* f=std::fopen(opennow_storage_file("video-stats.off"),"rb")){std::fclose(f);videoStatsWanted=false;}
+    opennow::ps4gpu::setStatistics(videoStatsWanted);
+    gpuDrawWanted=opennow::ps4gpu::wanted();
     loadEndShortcut();
     // SCE_SYSTEM_SERVICE_PARAM_ID_ENTER_BUTTON_ASSIGN: 0 Circle confirms (Japan/Asia), 1 Cross.
     int enterButton=1;

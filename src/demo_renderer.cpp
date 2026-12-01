@@ -11,6 +11,9 @@
 #ifdef OPENNOW_GPU
 #include "stream/native/gpu_presenter.hpp"
 #endif
+#ifdef OPENNOW_PS4
+#include "stream/ps4_gpu_presenter.hpp"
+#endif
 #if defined(OPENNOW_GPU) || defined(OPENNOW_PS4)
 #include "account_file.hpp"
 #include "app_storage.h"
@@ -128,6 +131,19 @@ static_assert(sizeof(Ps4ResolutionStatus) == 48);
 extern "C" int sceVideoOutGetResolutionStatus(std::int32_t handle, Ps4ResolutionStatus *status);
 // Settings > Display & audio > Video output (gpu::outputLabel). Kept if the query fails.
 char output_label[64] = "1920x1080 / SDR (app output)";
+// Before the first draw(), which shows it. Refresh codes as on the PS5 (gpu_presenter.cpp), plus 89.91 Hz.
+void read_output_label(int video) noexcept
+{
+    Ps4ResolutionStatus status{};
+    if (video < 0 || sceVideoOutGetResolutionStatus(video, &status) < 0 || !status.width || !status.height)
+        return;
+    const std::uint64_t rate = status.refresh_rate;
+    const unsigned hz = rate == 0xd ? 120u : rate == 0x23 ? 90u : rate == 3 ? 60u : rate == 2 ? 50u : rate == 1 ? 24u : 0u;
+    if (hz)
+        std::snprintf(output_label, sizeof(output_label), "%ux%u / %u HZ / SDR", status.width, status.height, hz);
+    else
+        std::snprintf(output_label, sizeof(output_label), "%ux%u / SDR", status.width, status.height);
+}
 #endif
 extern "C" void sceVideoOutSetBufferAttribute2(VideoAttribute *attribute,
                                                std::uint64_t pixel_format,
@@ -412,7 +428,15 @@ class PixelRow
     std::uint32_t g = ((foreground >> 8) & 255U) * alpha + ((background >> 8) & 255U) * inverse + 127U;
     rb = ((rb + ((rb >> 8) & 0xff00ffU) + 0x10001U) >> 8) & 0xff00ffU;
     g = ((g + (g >> 8) + 1U) >> 8) & 255U;
-    return 0xff000000U | rb | (g << 8);
+    // Alpha: an opaque pixel stays opaque (every pixel the CPU path shows). Over a transparent canvas
+    // (the PS4 GPU presenter's layer over the video) the colour above is already premultiplied, and
+    // alpha becomes the coverage: a + b(1 - a).
+    const unsigned below = background >> 24;
+    if (below == 255U)
+        return 0xff000000U | rb | (g << 8);
+    unsigned a = alpha * 255U + below * inverse + 127U;
+    a = ((a + (a >> 8) + 1U) >> 8) & 255U;
+    return (a << 24) | rb | (g << 8);
 }
 
 [[nodiscard]] constexpr unsigned scale_alpha(unsigned value, unsigned alpha) noexcept
@@ -1390,21 +1414,64 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
     if (draw == nullptr)
         halt("OpenNOW: scene callback missing");
 
+#ifdef OPENNOW_PS4
+    static FramePerf perf;
+    // The GPU draws the screen when it can (stream/ps4_gpu_presenter.cpp): the CPU only draws the
+    // interface into the presenter's canvas. The CPU path below is the fallback, when the presenter
+    // doesn't start and when a frame fails later.
+    if (opennow::ps4gpu::start())
+    {
+        read_output_label(opennow::ps4gpu::videoHandle());
+        Canvas canvas{opennow::ps4gpu::canvas()};
+        bool shown = false;
+        while (!stopRequested.load())
+        {
+            // An image off screen (a flip wait), the GPU done with the canvas and the last picture.
+            if (!opennow::ps4gpu::acquire())
+                break;
+            opennow::ps4gpu::waitIdle();
+            auto begin = sceKernelGetProcessTime();
+            // Poll promptly so a 60 FPS stream does not wait another 16 ms for a flip.
+            while (!stopRequested.load() && !draw(canvas))
+            {
+                perf.idle();
+                sceKernelUsleep(1000);
+                begin = sceKernelGetProcessTime();
+            }
+            if (stopRequested.load())
+                break;
+            const auto drawn = sceKernelGetProcessTime();
+            if (!opennow::ps4gpu::present())
+                break;
+            if (!shown)
+            {
+                notify(ready_message);
+                shown = true;
+            }
+            // raster = drawing the UI, present = recording + submit + queuing the GPU-side flip.
+            if (perfLog.load())
+                perf.frame(begin, drawn, sceKernelGetProcessTime());
+        }
+        opennow::ps4gpu::stop();
+        if (stopRequested.load())
+            return;
+    }
+    (void)sceSystemServiceHideSplashScreen();
+    // After the GPU presenter: ps4-kit's VideoOut handle, with this path's buffers in the slots its
+    // swapchains leave to the app (12-15) and flip numbers of their own.
+    int video = opennow::ps4gpu::videoHandle();
+    const int first_buffer = video >= 0 ? 12 : 0;
+    const std::int64_t first_flip = video >= 0 ? 0x4f000000 : 1;
+    if (video < 0)
+        video = sceVideoOutOpen(0xff, 0, 0, nullptr);
+#else
     (void)sceSystemServiceHideSplashScreen();
     const int video = sceVideoOutOpen(0xff, 0, 0, nullptr);
+#endif
     if (video < 0)
         halt("OpenNOW: sceVideoOutOpen failed");
 #ifdef OPENNOW_PS4
-    // Before the first draw(), which shows it. Refresh codes as on the PS5 (gpu_presenter.cpp), plus 89.91 Hz.
-    if (Ps4ResolutionStatus status{}; sceVideoOutGetResolutionStatus(video, &status) >= 0 && status.width && status.height)
-    {
-        const std::uint64_t rate = status.refresh_rate;
-        const unsigned hz = rate == 0xd ? 120u : rate == 0x23 ? 90u : rate == 3 ? 60u : rate == 2 ? 50u : rate == 1 ? 24u : 0u;
-        if (hz)
-            std::snprintf(output_label, sizeof(output_label), "%ux%u / %u HZ / SDR", status.width, status.height, hz);
-        else
-            std::snprintf(output_label, sizeof(output_label), "%ux%u / SDR", status.width, status.height);
-    }
+    read_output_label(video);
 #endif
 
     const std::size_t pool_size = sceKernelGetDirectMemorySize();
@@ -1453,7 +1520,7 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
     Ps4VideoAttribute attribute{};
     sceVideoOutSetBufferAttribute(&attribute, ps4_pixel_format_abgr8_srgb, ps4_tiling_linear, 0, frame_width,
                                   frame_height, frame_width);
-    result = sceVideoOutRegisterBuffers(video, 0, addresses, 2, &attribute);
+    result = sceVideoOutRegisterBuffers(video, first_buffer, addresses, 2, &attribute);
 #else
     std::array<VideoBuffer, 2> buffers{{
         {mapped, nullptr, nullptr, nullptr},
@@ -1472,17 +1539,23 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
     struct kevent* queue=nullptr;
     if (sceKernelCreateEqueue(&queue,"opennow-flip")<0 || sceVideoOutAddFlipEvent(queue,video,nullptr)<0)
         halt("OpenNOW: flip event setup failed");
+#ifdef OPENNOW_PS4
+    if (sceVideoOutSubmitFlip(video, first_buffer, 1, first_flip) < 0)
+        halt("OpenNOW: initial flip failed");
+#else
     if (sceVideoOutSubmitFlip(video, 0, 1, 1) < 0)
         halt("OpenNOW: initial flip failed");
+#endif
 
     (void)sceVideoOutWaitVblank(video);
     notify(ready_message);
 
     // Wait for completion before recycling a displayed buffer.
     unsigned index=0;
-    std::int64_t serial=1;
 #ifdef OPENNOW_PS4
-    static FramePerf perf;
+    std::int64_t serial=first_flip;
+#else
+    std::int64_t serial=1;
 #endif
     while(!stopRequested.load()) {
         struct kevent event{}; int count=0; unsigned timeout=2000000;
@@ -1502,10 +1575,14 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
         if(stopRequested.load())break;
 #ifdef OPENNOW_PS4
         copy_to_frame(index ? second_frame : mapped, ui);
-#endif
+        flush_range(index ? second_frame : mapped,frame_bytes);
+        if (sceVideoOutSubmitFlip(video,first_buffer+static_cast<int>(index),1,++serial)<0)
+            halt("OpenNOW: flip failed");
+#else
         flush_range(index ? second_frame : mapped,frame_bytes);
         if (sceVideoOutSubmitFlip(video,index,1,++serial)<0)
             halt("OpenNOW: flip failed");
+#endif
 #ifdef OPENNOW_PS4
         // raster = drawing the UI, present = copy to the frame buffer + flip submit, interval = frame to frame.
         if(perfLog.load())perf.frame(begin,drawn,sceKernelGetProcessTime());

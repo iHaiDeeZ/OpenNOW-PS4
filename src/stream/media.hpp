@@ -8,6 +8,7 @@
 #include "native/hardware_decoder.hpp"
 #ifdef OPENNOW_PS4
 #include "ps4_video_decoder.hpp"
+#include "ps4_gpu_presenter.hpp"
 #endif
 #include <atomic>
 #include <cstddef>
@@ -33,6 +34,10 @@ public:
  std::atomic_uint convertSkipped{0};
  std::atomic<std::uint64_t> convertUs{0},convertMaxUs{0},presentUs{0},presentMaxUs{0};std::atomic_uint conversions{0};
  static constexpr int convertThreads=4;
+ // This stream's pictures go to the GPU presenter (ps4_gpu_presenter) instead of CPU conversion.
+ bool gpuVideo() const noexcept { return gpuVideo_.load(); }
+ // The presenter's counters when this stream started (live-video.status reports this stream's share).
+ ps4gpu::Stats gpuBaseline() const noexcept { return gpuBaseline_; }
 #endif
  std::atomic_uint frames{0},dropped{0},videoUnits{0},audioPackets{0},audioErrors{0},audioRecovered{0},audioConcealed{0},audioUnderruns{0},queueDrops{0},corruptFrames{0},recoveryResets{0},idrFrames{0};
  std::atomic_uint presented{0};
@@ -83,6 +88,17 @@ private:
  // being written. frameLock_ guards only the two indices, never a copy.
  std::uint32_t* frames_[3]{};int front_=-1,ready_=-1;
  pthread_mutex_t frameLock_=PTHREAD_MUTEX_INITIALIZER;
+ // GPU presentation. Videodec2 pictures in the presenter's pool are published by the decode thread
+ // as they are; anything else is copied into an upload slot by the converter thread first. The
+ // screen thread shows the newest (ready -> shown); newest wins, as above. frameLock_ guards both.
+ std::atomic_bool gpuVideo_{false};
+ struct GpuPicture { int kind=0; video::Ps4VideoDecoder::Picture hw{}; int upload=-1; ps4gpu::Video video{}; std::uint64_t epoch=0; };
+ GpuPicture gpuReady_{},gpuShown_{};
+ ps4gpu::Stats gpuBaseline_{};
+ void publishGpu(const GpuPicture&) noexcept;
+ void releaseGpu(const GpuPicture&) noexcept;
+ void uploadGpu(const Pending&,const AVFrame*,SwsContext*& toI420) noexcept;   // converter thread
+ bool drawGpu() noexcept;                                                      // screen thread
 #endif
  AVCodecContext* codec_=nullptr;SwsContext* scaler_=nullptr;
 };

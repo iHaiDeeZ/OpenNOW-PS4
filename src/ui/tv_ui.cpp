@@ -1119,6 +1119,18 @@ void displayPane(Canvas& c, const Model& m) {
         y+=h+4;
     };
 #ifdef OPENNOW_PS4
+    {
+        // Who draws the screen in this run (stream/ps4_gpu_presenter.cpp), and the choice for the next start.
+        const float h=96;
+        rowFrame(c,m,rowsX,y,rowsW,h,m.settingsContent&&m.settingsRow==0);
+        const bool gpuNow=std::strncmp(m.screenDrawing?m.screenDrawing:"","GPU",3)==0;
+        char line[200];
+        std::snprintf(line,sizeof(line),"Now: %s%s",m.screenDrawing?m.screenDrawing:"",
+                      m.gpuDraw!=gpuNow?" \xC2\xB7 your change applies when OpenNOW starts again":"");
+        rowText(c,rowsX,y,h,"Draw the screen with the GPU",line,muted,false,face,760);
+        toggle(c,m,3,rowsX+rowsW-22,y+h/2,m.gpuDraw);
+        y+=h+4;
+    }
     // No startup test streams on PS4: the output is what VideoOut reported, the decoder is Videodec2.
     info("Video output","Reported by the PS4 at startup \xC2\xB7 OpenNOW draws 1920\xC3\x97" "1080 SDR",outputLabel(m));
     info("Hardware video","PS4 video decoder \xC2\xB7 Settings > Streaming > Decoding",m.caps.h264Hardware?"H.264 up to 1080p60":"Software decoding only");
@@ -1193,6 +1205,10 @@ void cachePane(Canvas& c, const Model& m) {
     rowFrame(c,m,rowsX,y,rowsW,84,m.settingsContent&&m.settingsRow==2);
     rowText(c,rowsX,y,84,"Performance log","Writes frame times to /data/opennow/ui-perf.log. Leave off unless testing.");
     toggle(c,m,1,rx,y+42,m.perfLog);
+    y+=88;
+    rowFrame(c,m,rowsX,y,rowsW,84,m.settingsContent&&m.settingsRow==3);
+    rowText(c,rowsX,y,84,"Video statistics","Writes /data/opennow/live-video.status while streaming, with the GPU\xE2\x80\x99s frame times.");
+    toggle(c,m,2,rx,y+42,m.videoStats);
     y+=88;
 #endif
     y+=20;
@@ -2057,13 +2073,18 @@ unsigned settingsRows(SettingsPane pane) noexcept {
     case SettingsPane::controller: return static_cast<unsigned>(ControllerRow::count);
 #endif
 #ifdef OPENNOW_PS4
-    case SettingsPane::cache: return 3;
+    case SettingsPane::cache: return 4;
 #else
     case SettingsPane::cache: return 2;
 #endif
     case SettingsPane::network: return 2;
     case SettingsPane::account: return 1;
+#ifdef OPENNOW_PS4
+    case SettingsPane::display: return 1;   // Draw the screen with the GPU
+    case SettingsPane::about: return 0;
+#else
     case SettingsPane::display: case SettingsPane::about: return 0;
+#endif
     }
     return 0;
 }

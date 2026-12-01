@@ -107,10 +107,13 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
 #endif
  }
 #ifdef OPENNOW_PS4
+ // The GPU presenter draws this stream when it runs: pictures go to it as YUV, no RGBA is made.
+ gpuVideo_=ps4gpu::active();gpuBaseline_=ps4gpu::stats();
+ pthread_mutex_lock(&frameLock_);gpuReady_=gpuShown_=GpuPicture{};pthread_mutex_unlock(&frameLock_);
  bool framesReady=true;
  // Allocated once and kept: the screen thread copies a picture without holding a lock, so
  // a stream ending mid-copy must never free it.
- for(auto*& buffer:frames_){if(!buffer)buffer=static_cast<std::uint32_t*>(std::aligned_alloc(64,1920*1080*4));framesReady=framesReady&&buffer;}
+ if(!gpuVideo_.load())for(auto*& buffer:frames_){if(!buffer)buffer=static_cast<std::uint32_t*>(std::aligned_alloc(64,1920*1080*4));framesReady=framesReady&&buffer;}
  pendingFrame_=av_frame_alloc();framesReady=framesReady&&pendingFrame_;
  pthread_mutex_lock(&frameLock_);front_=ready_=-1;pthread_mutex_unlock(&frameLock_);
  pending_={};converting_=false;convertSkipped=0;convertUs=0;convertMaxUs=0;presentUs=0;presentMaxUs=0;conversions=0;
@@ -126,7 +129,13 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  if(wantHardware&&previousCrash)opennow_media_note("HWDEC skipped: the last hardware start did not finish; software decoding (try again next stream)");
  if(wantHardware&&!previousCrash) {
   if(FILE* f=std::fopen(hardwareMark,"wb"))std::fclose(f);
+  // GPU presentation: Videodec2 writes its pictures straight into the presenter's pool.
+  const auto pool=gpuVideo_.load()?ps4gpu::decoderPool():ps4gpu::Pool{};
+  ps4Decoder_.usePictureMemory(pool.base,pool.bytes);
+  ps4Decoder_.setCpuReads(!gpuVideo_.load());
   const bool opened=ps4Decoder_.open(static_cast<unsigned>(settings_.width),static_cast<unsigned>(settings_.height),static_cast<unsigned>(settings_.fps));
+  // Pictures outside the pool are copied for the GPU by the converter, which reads them.
+  if(opened&&gpuVideo_.load()&&!ps4Decoder_.picturesExternal())ps4Decoder_.setCpuReads(true);
   std::remove(hardwareMark);
   char note[120];std::snprintf(note,sizeof(note),"HWDEC %s (error %x); %s decoding",opened?"ready":"unavailable",ps4Decoder_.error(),opened?"hardware":"software");opennow_media_note(note);
   ps4Hardware_=opened;
@@ -172,6 +181,8 @@ void Media::stop() noexcept {
  #endif
  #ifdef OPENNOW_PS4
  ps4Decoder_.close();ps4Hardware_=false;
+ // (closing ended the decoder's pictures; upload slots are free once neither ready nor shown)
+ pthread_mutex_lock(&frameLock_);gpuReady_=gpuShown_=GpuPicture{};pthread_mutex_unlock(&frameLock_);
  #endif
  avcodec_free_context(&codec_);if(scaler_){sws_freeContext(scaler_);scaler_=nullptr;}
  compressed_.close();
@@ -229,6 +240,13 @@ void Media::drainConversion() noexcept {
  pthread_mutex_unlock(&convertLock_);
 }
 void Media::handOff(int kind,const video::Ps4VideoDecoder::Picture* picture,AVFrame* frame,std::uint64_t epoch) noexcept {
+ // GPU presentation: a Videodec2 picture in the presenter's pool is shown where it lies.
+ if(kind==1&&gpuVideo_.load()&&ps4gpu::sampleable(picture->luma)) {
+  GpuPicture shown;shown.kind=1;shown.hw=*picture;shown.epoch=epoch;
+  shown.video={ps4gpu::Video::Format::nv12,picture->luma,picture->chroma,nullptr,picture->width,picture->height,picture->pitch,picture->pitch,false,false};
+  publishGpu(shown);
+  return;
+ }
  pthread_mutex_lock(&convertLock_);
  if(pending_.kind)++convertSkipped;
  dropPending();
@@ -244,6 +262,7 @@ void* Media::convert(void* context) {
  raisePriority(600);
  AVFrame* working=av_frame_alloc();AVFrame* source=av_frame_alloc();AVFrame* target=av_frame_alloc();
  SwsContext* scaler=nullptr;int key[7]{};bool threadedFailed=false;
+ SwsContext* toI420=nullptr;   // GPU presentation: software pictures in a format other than 4:2:0
  while(working&&source&&target) {
   pthread_mutex_lock(&self.convertLock_);
   while(self.running_&&!self.pending_.kind)pthread_cond_wait(&self.convertWake_,&self.convertLock_);
@@ -259,7 +278,10 @@ void* Media::convert(void* context) {
    if(working->colorspace==AVCOL_SPC_BT470BG||working->colorspace==AVCOL_SPC_SMPTE170M)matrix=SWS_CS_ITU601;
   }
   pthread_mutex_lock(&self.lock_);const bool current=self.recovery_.current(job.epoch);pthread_mutex_unlock(&self.lock_);
-  if(current&&width>0&&width<=1920&&height>0&&height<=1080) {
+  if(current&&width>0&&width<=1920&&height>0&&height<=1080&&self.gpuVideo_.load()) {
+   // The GPU converts and scales: only copy the picture where it can read it.
+   self.uploadGpu(job,working,toI420);
+  } else if(current&&width>0&&width<=1920&&height>0&&height<=1080) {
    const auto viewport=video::fitVideoRect(width,height,1920,1080);
    const int wanted[7]={width,height,static_cast<int>(format),static_cast<int>(viewport.width),static_cast<int>(viewport.height),matrix,full?1:0};
    if(!scaler||std::memcmp(key,wanted,sizeof(key))) {
@@ -278,7 +300,10 @@ void* Media::convert(void* context) {
    }
    if(scaler) {
     pthread_mutex_lock(&self.frameLock_);int index=0;while(index==self.front_||index==self.ready_)++index;pthread_mutex_unlock(&self.frameLock_);
+    // start() makes these for CPU presentation; after the GPU presenter stopped mid-stream, here.
+    if(!self.frames_[index])self.frames_[index]=static_cast<std::uint32_t*>(std::aligned_alloc(64,1920*1080*4));
     auto* pixels=self.frames_[index];
+    if(pixels) {
     const auto convertStart=sceKernelGetProcessTime();
     if(viewport.width!=1920||viewport.height!=1080)std::fill_n(pixels,1920*1080,video::packedVideoBlack(false));
     const AVFrame* input=working;
@@ -301,13 +326,88 @@ void* Media::convert(void* context) {
     av_frame_unref(target);if(job.kind==1)av_frame_unref(source);
     const auto spent=sceKernelGetProcessTime()-convertStart;self.convertUs+=spent;if(spent>self.convertMaxUs.load())self.convertMaxUs=spent;++self.conversions;
     if(rc>=0){pthread_mutex_lock(&self.frameLock_);self.ready_=index;pthread_mutex_unlock(&self.frameLock_);}
+    }
    }
   }
   if(job.kind==1)self.ps4Decoder_.release(job.picture);else av_frame_unref(working);
   pthread_mutex_lock(&self.convertLock_);self.converting_=false;pthread_cond_broadcast(&self.convertWake_);pthread_mutex_unlock(&self.convertLock_);
  }
- sws_freeContext(scaler);av_frame_free(&working);av_frame_free(&source);av_frame_free(&target);
+ sws_freeContext(scaler);sws_freeContext(toI420);av_frame_free(&working);av_frame_free(&source);av_frame_free(&target);
  return nullptr;
+}
+// GPU presentation. The newest picture waits in gpuReady_; one it replaces was never shown.
+void Media::publishGpu(const GpuPicture& picture) noexcept {
+ pthread_mutex_lock(&frameLock_);
+ const bool keep=gpuVideo_.load();   // (the GPU stopped mid-stream: Media::draw converts on the CPU now)
+ const GpuPicture replaced=keep?gpuReady_:picture;
+ if(keep)gpuReady_=picture;
+ pthread_mutex_unlock(&frameLock_);
+ if(replaced.kind){if(keep)++convertSkipped;releaseGpu(replaced);}
+}
+void Media::releaseGpu(const GpuPicture& picture) noexcept {
+ // An upload slot is free once it is neither ready nor shown; a decoder picture goes back.
+ if(picture.kind==1&&picture.upload<0)ps4Decoder_.release(picture.hw);
+}
+// Converter thread: a picture the GPU can't read where it is (an FFmpeg frame, or a Videodec2
+// picture outside the presenter's pool) copied into a free upload slot as NV12 or I420.
+void Media::uploadGpu(const Pending& job,const AVFrame* frame,SwsContext*& toI420) noexcept {
+ const auto pool=ps4gpu::uploadPool();
+ if(!pool.base)return;
+ // Three slots: at most one is ready and one shown.
+ pthread_mutex_lock(&frameLock_);int slot=0;while(slot==gpuReady_.upload||slot==gpuShown_.upload)++slot;pthread_mutex_unlock(&frameLock_);
+ std::uint8_t* at=pool.base+std::size_t(slot)*ps4gpu::uploadSlotBytes;
+ const auto start=sceKernelGetProcessTime();
+ const auto copyPlane=[](std::uint8_t* to,unsigned toPitch,const std::uint8_t* from,int fromPitch,unsigned bytes,unsigned rows){
+  for(unsigned row=0;row<rows;++row)std::memcpy(to+std::size_t(row)*toPitch,from+std::ptrdiff_t(row)*fromPitch,bytes);
+ };
+ GpuPicture picture;picture.kind=job.kind;picture.upload=slot;picture.epoch=job.epoch;
+ if(job.kind==1) {
+  const auto& h=job.picture;
+  const unsigned pitch=(h.width+63)&~63u,chromaRows=(h.height+1)/2;
+  if(std::size_t(pitch)*(h.height+chromaRows)>ps4gpu::uploadSlotBytes)return;
+  std::uint8_t* chroma=at+std::size_t(pitch)*h.height;
+  copyPlane(at,pitch,h.luma,static_cast<int>(h.pitch),h.width,h.height);
+  copyPlane(chroma,pitch,h.chroma,static_cast<int>(h.pitch),(h.width+1)&~1u,chromaRows);
+  picture.video={ps4gpu::Video::Format::nv12,at,chroma,nullptr,h.width,h.height,pitch,pitch,false,false};
+ } else {
+  if(!frame)return;
+  const unsigned w=static_cast<unsigned>(frame->width),h=static_cast<unsigned>(frame->height),cw=(w+1)/2,ch=(h+1)/2;
+  const unsigned pitch=(w+63)&~63u,chromaPitch=(cw+63)&~63u;
+  std::uint8_t* y=at;std::uint8_t* u=y+std::size_t(pitch)*h;std::uint8_t* v=u+std::size_t(chromaPitch)*ch;
+  if(std::size_t(v-at)+std::size_t(chromaPitch)*ch>ps4gpu::uploadSlotBytes)return;
+  const auto format=static_cast<AVPixelFormat>(frame->format);
+  if(format==AV_PIX_FMT_YUV420P||format==AV_PIX_FMT_YUVJ420P) {
+   copyPlane(y,pitch,frame->data[0],frame->linesize[0],w,h);
+   copyPlane(u,chromaPitch,frame->data[1],frame->linesize[1],cw,ch);
+   copyPlane(v,chromaPitch,frame->data[2],frame->linesize[2],cw,ch);
+  } else {
+   toI420=sws_getCachedContext(toI420,frame->width,frame->height,format,frame->width,frame->height,AV_PIX_FMT_YUV420P,SWS_POINT,nullptr,nullptr,nullptr);
+   if(!toI420)return;
+   std::uint8_t* planes[4]={y,u,v,nullptr};const int pitches[4]={static_cast<int>(pitch),static_cast<int>(chromaPitch),static_cast<int>(chromaPitch),0};
+   if(sws_scale(toI420,frame->data,frame->linesize,0,frame->height,planes,pitches)<0)return;
+  }
+  const bool full=frame->color_range==AVCOL_RANGE_JPEG||format==AV_PIX_FMT_YUVJ420P;
+  const bool bt601=frame->colorspace==AVCOL_SPC_BT470BG||frame->colorspace==AVCOL_SPC_SMPTE170M;
+  picture.video={ps4gpu::Video::Format::i420,y,u,v,w,h,pitch,chromaPitch,full,bt601};
+ }
+ const auto spent=sceKernelGetProcessTime()-start;convertUs+=spent;if(spent>convertMaxUs.load())convertMaxUs=spent;++conversions;
+ publishGpu(picture);
+}
+// Screen thread, after the presenter waited for the GPU: nothing reads the shown picture now.
+bool Media::drawGpu() noexcept {
+ GpuPicture old{},dropped{};bool fresh=false;ps4gpu::Video shown{};
+ pthread_mutex_lock(&frameLock_);
+ if(gpuReady_.kind) {
+  pthread_mutex_lock(&lock_);const bool current=recovery_.current(gpuReady_.epoch);pthread_mutex_unlock(&lock_);
+  if(current){old=gpuShown_;gpuShown_=gpuReady_;shown=gpuShown_.video;fresh=true;}
+  else dropped=gpuReady_;
+  gpuReady_={};
+ }
+ pthread_mutex_unlock(&frameLock_);
+ releaseGpu(old);releaseGpu(dropped);
+ if(!fresh)return false;
+ ps4gpu::setVideo(shown);++presented;
+ return true;
 }
 #endif
 void* Media::decode(void* context) {
@@ -508,6 +608,16 @@ bool Media::draw(ps5::demo::Canvas& c,bool redraw) noexcept {
  }
  #endif
  #ifdef OPENNOW_PS4
+ if(gpuVideo_.load()) {
+  // The GPU draws the picture: hand it the newest one; the canvas isn't touched.
+  if(ps4gpu::active())return drawGpu();
+  // The GPU presenter stopped mid-stream: the converter makes RGBA pictures again from here on.
+  pthread_mutex_lock(&frameLock_);gpuVideo_=false;const GpuPicture ready=gpuReady_,shown=gpuShown_;gpuReady_=gpuShown_=GpuPicture{};pthread_mutex_unlock(&frameLock_);
+  ps4Decoder_.setCpuReads(true);
+  releaseGpu(ready);releaseGpu(shown);
+  opennow_media_note("VIDEO the GPU presenter stopped: the CPU converts this stream from now on");
+  return false;
+ }
  pthread_mutex_lock(&frameLock_);
  bool fresh=false;
  if(ready_>=0){front_=ready_;ready_=-1;fresh=true;}

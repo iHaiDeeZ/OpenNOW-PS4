@@ -119,7 +119,9 @@ bool Ps4VideoDecoder::open(unsigned width,unsigned height,unsigned fps) noexcept
   std::snprintf(path,sizeof(path),"/%s/common/lib/libSceGnmDriver.sprx",word?word:"system");
   return sceKernelLoadStartModule(path,0,nullptr,0,nullptr,nullptr);
  }();
- if(gnm<0){std::snprintf(text,sizeof(text),"HWDEC libSceGnmDriver load rc=%x",gnm);note(text);return fail(gnm);}
+ // (With the GPU presenter running, ps4-kit's RADV has loaded the same module already.)
+ if(gnm<0){std::snprintf(text,sizeof(text),"HWDEC libSceGnmDriver load rc=%x%s",gnm,external_.base?" (loaded by the GPU presenter: going on)":"");note(text);}
+ if(gnm<0&&!external_.base)return fail(gnm);
  static const int loaded=sceSysmoduleLoadModule(videodec2Module);
  if(loaded){std::snprintf(text,sizeof(text),"HWDEC module load rc=%x",loaded);note(text);return fail(loaded);}
  Ps4Vd2ComputeMemory compute{};compute.size=sizeof(compute);
@@ -163,11 +165,20 @@ bool Ps4VideoDecoder::open(unsigned width,unsigned height,unsigned fps) noexcept
   if(rc||!cpu_){cpu_=nullptr;close();return fail(rc?rc:-1);}
  }
  memory.cpu=cpu_;memory.cpuSize=cpuBytes_;
+ // GPU presentation: the pictures go where the GPU samples them (the same CPU-cached, GPU-coherent
+ // memory type as below), if they fit and the start is aligned as the decoder asks.
+ const std::size_t pictureBytes=frameBytes_*slots;
+ picturesExternal_=external_.base&&pictureBytes<=external_.bytes&&!(reinterpret_cast<std::uintptr_t>(external_.base)&(frameAlign-1));
+ if(picturesExternal_)pictures_={external_.base,pictureBytes,-1};
+ if(external_.base){
+  std::snprintf(text,sizeof(text),"HWDEC pictures %s (%zu of %zu bytes)",picturesExternal_?"in the GPU pool":"in decoder memory: the GPU pool doesn't fit them",
+   pictureBytes,external_.bytes);note(text);
+ }
  // Output frames are read by the CPU: cached (WB onion), flushed before each read.
  if(!allocate(alignUp(memory.gpuSize,0x4000),wcGarlic,cpuWriteGpuRw,0x4000,gpu_)||
     !allocate(alignUp(memory.cpuGpuSize,0x4000),wbOnion,cpuGpuRw,0x4000,shared_)||
     !allocate(inputCapacity,wbOnion,cpuGpuRw,0x4000,input_)||
-    !allocate(frameBytes_*slots,wbOnion,cpuGpuRw,frameAlign,pictures_)){
+    (!picturesExternal_&&!allocate(pictureBytes,wbOnion,cpuGpuRw,frameAlign,pictures_))){
   const int saved=error_;std::snprintf(text,sizeof(text),"HWDEC direct memory rc=%x",saved);note(text);close();return fail(saved);
  }
  memory.gpu=gpu_.address;memory.gpuSize=gpu_.bytes;memory.cpuGpu=shared_.address;memory.cpuGpuSize=shared_.bytes;
@@ -225,15 +236,20 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
     std::size_t(pitch)*output.height*3/2>frameBytes_){fail(-8);return Result::error;}
  const std::size_t planes=std::size_t(pitch)*output.height*3/2;
  stage=sceKernelGetProcessTime();
- flushLines(output.buffer,planes);   // drop stale cached lines from this slot's last use
+ // Drop stale cached lines from this slot's last CPU read. The GPU doesn't need it: it reads
+ // memory, and every submission starts by invalidating the GPU's own caches.
+ if(cpuReads_.load())flushLines(output.buffer,planes);
  timing_.linesUs+=sceKernelGetProcessTime()-stage;++timing_.pictures;
  pool_[returned].store(Slot::picture);
  const auto* base=static_cast<const std::uint8_t*>(output.buffer);
- out={base,base+std::size_t(pitch)*output.height,output.width,visibleHeight_&&visibleHeight_<output.height?visibleHeight_:output.height,pitch,returned};
+ out={base,base+std::size_t(pitch)*output.height,output.width,visibleHeight_&&visibleHeight_<output.height?visibleHeight_:output.height,pitch,returned,
+      generation_.load()};
  return Result::picture;
 }
 
 void Ps4VideoDecoder::release(const Picture& picture) noexcept {
+ // A picture from before a reset: its slot was freed then and may hold a newer picture now.
+ if(picture.generation!=generation_.load())return;
  if(picture.slot<slots){auto expected=Slot::picture;pool_[picture.slot].compare_exchange_strong(expected,Slot::free);}
 }
 
@@ -241,14 +257,15 @@ bool Ps4VideoDecoder::reset() noexcept {
  if(!decoder_)return fail(-1);
  const int rc=sceVideodec2Reset(decoder_);
  if(rc){char text[80];std::snprintf(text,sizeof(text),"HWDEC reset rc=%x",rc);note(text);return fail(rc);}
- clearPool();return true;
+ ++generation_;clearPool();return true;
 }
 
 void Ps4VideoDecoder::close() noexcept {
  if(decoder_){sceVideodec2DeleteDecoder(decoder_);decoder_=nullptr;}
  if(queue_){sceVideodec2ReleaseComputeQueue(queue_);queue_=nullptr;}
+ if(picturesExternal_)pictures_={};   // the presenter's memory, not ours to free
  release(pictures_);release(input_);release(shared_);release(gpu_);release(compute_);
  if(cpu_)sceKernelMunmap(cpu_,cpuBytes_);
- cpu_=nullptr;cpuBytes_=frameBytes_=0;visibleHeight_=0;clearPool();
+ cpu_=nullptr;cpuBytes_=frameBytes_=0;visibleHeight_=0;picturesExternal_=false;++generation_;clearPool();
 }
 }
