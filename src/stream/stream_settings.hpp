@@ -60,8 +60,15 @@ inline StreamSettings settingsFor(StreamProfile profile) {
  case StreamProfile::native_hdr60: return {3840,2160,60,100000,VideoMode::hevcMain10HdrHardware,QualityMode::original,NetworkPolicy::fixed};
  case StreamProfile::native_4k120: return {3840,2160,120,100000,VideoMode::h264Hardware,QualityMode::original,NetworkPolicy::fixed};
  case StreamProfile::native_4k90: return {3840,2160,90,100000,VideoMode::h264Hardware,QualityMode::original,NetworkPolicy::fixed};
+#ifdef OPENNOW_PS4
+ // The PS4 decoder's CPU stage unpacks every bit (CABAC): at 60 fps the PS5's 75/20 Mbps made
+ // busy scenes take longer than a frame to decode.
+ case StreamProfile::native_1080: return {1920,1080,60,25000,VideoMode::h264Hardware,QualityMode::original,NetworkPolicy::fixed};
+ case StreamProfile::smooth: return {1280,720,60,15000};
+#else
  case StreamProfile::native_1080: return {1920,1080,60,75000,VideoMode::h264Hardware,QualityMode::original,NetworkPolicy::fixed};
  case StreamProfile::smooth: return {1280,720,60,20000};
+#endif
  case StreamProfile::experimental: return {1920,1080,60,75000};
  case StreamProfile::compatibility: return {1280,720,30,10000};
  default: return {};
@@ -88,8 +95,13 @@ inline const char* profileLabel(StreamProfile profile) {
  case StreamProfile::native_hdr60: return "4K60 HDR / HEVC / 100 MBPS";
  case StreamProfile::native_4k120: return "4K120 SDR / HARDWARE / 100 MBPS";
  case StreamProfile::native_4k90: return "4K90 SDR / HARDWARE / 100 MBPS";
+#ifdef OPENNOW_PS4
+ case StreamProfile::native_1080: return "1080P60 SDR / HARDWARE / 25 MBPS";
+ case StreamProfile::smooth: return "SMOOTH 720P60 SDR / 15 MBPS";
+#else
  case StreamProfile::native_1080: return "1080P60 SDR / HARDWARE / 75 MBPS";
  case StreamProfile::smooth: return "SMOOTH 720P60 SDR / 20 MBPS";
+#endif
  case StreamProfile::experimental: return "EXPERIMENTAL 1080P60 SDR / 75 MBPS";
  case StreamProfile::compatibility: return "COMPATIBILITY 720P30 SDR / 10 MBPS";
  default: return "QUALITY 1080P30 SDR / 25 MBPS";

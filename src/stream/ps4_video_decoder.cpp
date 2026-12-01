@@ -192,6 +192,8 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
  Ps4Vd2Frame frame{};frame.size=sizeof(frame);frame.buffer=slotAddress(offered);frame.bufferSize=frameBytes_;
  Ps4Vd2Output output{};output.size=sizeof(output);
  stage=sceKernelGetProcessTime();
+ const auto unitStart=stage;
+ ++timing_.units;timing_.bytes+=bytes;if(bytes>timing_.maxBytes)timing_.maxBytes=bytes;
  int rc=sceVideodec2Decode(decoder_,&input,&frame,&output);
  {const auto spent=sceKernelGetProcessTime()-stage;timing_.decodeUs+=spent;if(spent>timing_.decodeMaxUs)timing_.decodeMaxUs=spent;}
  bool accepted=frame.accepted,flushed=false;
@@ -201,6 +203,10 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
   stage=sceKernelGetProcessTime();
   rc=sceVideodec2Flush(decoder_,&frame,&output);accepted=accepted||frame.accepted;
   const auto spent=sceKernelGetProcessTime()-stage;timing_.flushUs+=spent;++timing_.flushCalls;if(spent>timing_.flushMaxUs)timing_.flushMaxUs=spent;
+ }
+ {
+  const auto unitMs=(sceKernelGetProcessTime()-unitStart)/1000;
+  ++timing_.hist[unitMs<4?0:unitMs<8?1:unitMs<12?2:unitMs<16?3:unitMs<24?4:5];
  }
  if(((rc||output.error)&&notes_<6)||(output.valid&&notes_<2)) {
   ++notes_;char text[300];

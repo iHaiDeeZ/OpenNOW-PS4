@@ -294,6 +294,10 @@ for(unsigned i=0;i<64;++i)if(!peer_connection_loop(pc_)||failed_)break;
       media_.conversions.load(),static_cast<unsigned long long>(media_.convertUs.load()),static_cast<unsigned long long>(media_.convertMaxUs.load()),media_.convertSkipped.load(),Media::convertThreads,
       static_cast<unsigned long long>(media_.presentUs.load()),static_cast<unsigned long long>(media_.presentMaxUs.load()),kbps,
       now>started_?static_cast<unsigned long long>(bytes)*8000ull/(now-started_):0ull);
+     std::fprintf(live,"hw_units=%llu hw_au_avg_bytes=%llu hw_au_max_bytes=%llu hw_decode_hist_ms=<4:%llu,<8:%llu,<12:%llu,<16:%llu,<24:%llu,>=24:%llu\n",
+      static_cast<unsigned long long>(h.units),static_cast<unsigned long long>(h.units?h.bytes/h.units:0),static_cast<unsigned long long>(h.maxBytes),
+      static_cast<unsigned long long>(h.hist[0]),static_cast<unsigned long long>(h.hist[1]),static_cast<unsigned long long>(h.hist[2]),
+      static_cast<unsigned long long>(h.hist[3]),static_cast<unsigned long long>(h.hist[4]),static_cast<unsigned long long>(h.hist[5]));
     }
 #endif
     std::fclose(live);

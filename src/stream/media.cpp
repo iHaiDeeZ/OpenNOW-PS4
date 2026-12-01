@@ -133,7 +133,9 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  }
 #endif
 #ifdef OPENNOW_PS4
- const bool queueReady=compressed_.open(8,cap,AV_INPUT_BUFFER_PADDING_SIZE);
+ // 16 access units (~270 ms at 60 fps): a decode spike or a network burst costs some lag
+ // instead of an overflow, which drops to the next keyframe (a freeze, then a jump).
+ const bool queueReady=compressed_.open(16,cap,AV_INPUT_BUFFER_PADDING_SIZE);
 #else
  const bool queueReady=compressed_.open(settings_.hardware()?8:2,cap,AV_INPUT_BUFFER_PADDING_SIZE);
 #endif

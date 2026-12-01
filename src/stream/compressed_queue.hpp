@@ -20,10 +20,11 @@ public:
  bool open(unsigned capacity,std::size_t limit,std::size_t padding){
   close();if(!capacity||capacity>buffers_.size()||!limit||padding>SIZE_MAX-limit)return false;
   capacity_=capacity;limit_=limit;padding_=padding;
-  for(unsigned i=0;i<capacity_;++i){buffers_[i]=static_cast<std::uint8_t*>(std::malloc(limit_+padding_));if(!buffers_[i]){close();return false;}}
-  spare_=static_cast<std::uint8_t*>(std::malloc(limit_+padding_));if(!spare_){close();return false;}return true;
+  const std::size_t initial=limit_<initialBytes?limit_:initialBytes;
+  for(unsigned i=0;i<capacity_;++i){buffers_[i]=static_cast<std::uint8_t*>(std::malloc(initial+padding_));if(!buffers_[i]){close();return false;}capacities_[i]=initial;}
+  spare_=static_cast<std::uint8_t*>(std::malloc(initial+padding_));if(!spare_){close();return false;}spareCapacity_=initial;return true;
  }
- void close(){for(auto& b:buffers_){std::free(b);b=nullptr;}std::free(spare_);spare_=nullptr;capacity_=0;clear();}
+ void close(){for(auto& b:buffers_){std::free(b);b=nullptr;}capacities_={};std::free(spare_);spare_=nullptr;spareCapacity_=0;capacity_=0;clear();}
  void clear(){head_=count_=0;}
  unsigned size() const{return count_;}
  bool full() const{return capacity_&&count_==capacity_;}
@@ -40,19 +41,27 @@ public:
  }
  bool push(const std::uint8_t* data,std::size_t size,std::uint64_t received,bool keyframe=false){
   if(!capacity_||full()||!data||!size||size>limit_)return false;
-  const auto slot=(head_+count_)%capacity_;std::memcpy(buffers_[slot],data,size);
+  const auto slot=(head_+count_)%capacity_;
+  if(size>capacities_[slot]) {
+   std::size_t grown=capacities_[slot]*2;if(grown<size)grown=size;if(grown>limit_)grown=limit_;
+   auto* bigger=static_cast<std::uint8_t*>(std::realloc(buffers_[slot],grown+padding_));
+   if(!bigger)return false;
+   buffers_[slot]=bigger;capacities_[slot]=grown;
+  }
+  std::memcpy(buffers_[slot],data,size);
   std::memset(buffers_[slot]+size,0,padding_);sizes_[slot]=size;times_[slot]=received;keyframes_[slot]=keyframe;++count_;return true;
  }
  Unit take(){
   if(!count_)return {};
-  const auto slot=head_;std::swap(spare_,buffers_[slot]);head_=(head_+1)%capacity_;--count_;
+  const auto slot=head_;std::swap(spare_,buffers_[slot]);std::swap(spareCapacity_,capacities_[slot]);head_=(head_+1)%capacity_;--count_;
   return {spare_,sizes_[slot],times_[slot]};
  }
 private:
- std::array<std::uint8_t*,8> buffers_{};
- std::array<std::size_t,8> sizes_{};std::array<std::uint64_t,8> times_{};
- std::array<bool,8> keyframes_{};
- std::uint8_t* spare_=nullptr;unsigned capacity_=0,head_=0,count_=0;
+ static constexpr std::size_t initialBytes=256*1024;
+ std::array<std::uint8_t*,32> buffers_{};
+ std::array<std::size_t,32> sizes_{},capacities_{};std::array<std::uint64_t,32> times_{};
+ std::array<bool,32> keyframes_{};
+ std::uint8_t* spare_=nullptr;std::size_t spareCapacity_=0;unsigned capacity_=0,head_=0,count_=0;
  std::size_t limit_=0,padding_=0;
 };
 }

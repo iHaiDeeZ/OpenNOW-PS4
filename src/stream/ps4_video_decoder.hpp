@@ -31,7 +31,8 @@ public:
  bool active() const noexcept { return decoder_!=nullptr; }
  int error() const noexcept { return error_; }
  // Where the decode thread's time goes (microseconds, sums and maxima).
- struct Timing { std::uint64_t pictures=0,copyUs=0,decodeUs=0,decodeMaxUs=0,flushUs=0,flushMaxUs=0,flushCalls=0,linesUs=0; };
+ // hist: access units whose Decode+Flush took <4, <8, <12, <16, <24 and >=24 ms.
+ struct Timing { std::uint64_t pictures=0,copyUs=0,decodeUs=0,decodeMaxUs=0,flushUs=0,flushMaxUs=0,flushCalls=0,linesUs=0,units=0,bytes=0,maxBytes=0,hist[6]{}; };
  Timing timing() const noexcept { return timing_; }
 private:
  struct Memory { void* address=nullptr; std::size_t bytes=0; std::int64_t start=-1; };
