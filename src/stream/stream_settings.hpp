@@ -45,11 +45,17 @@ inline SettingsError validateSettings(const StreamSettings& settings) noexcept {
  return SettingsError::none;
 }
 #ifdef OPENNOW_PS4
-// What a PS4 plays: H.264 only. Hardware (Videodec2) up to 1920x1080 at 60 FPS; software (FFmpeg on the
-// Jaguar cores) keeps up with 1080p30-sized work, so 1080p30 and 720p60 but not 1080p60.
+// HEVC needs a PS4 Pro running the app in NEO mode (sceKernelIsNeoMode; ps4_video_decoder.cpp).
+bool ps4HevcAvailable() noexcept;
+// What a PS4 plays. Hardware (Videodec2) up to 1920x1080 at 60 FPS: H.264 on any PS4, HEVC SDR
+// (Main10, 8- or 10-bit streams) on a Pro. Software (FFmpeg on the Jaguar cores, H.264 only) keeps
+// up with 1080p30-sized work, so 1080p30 and 720p60 but not 1080p60.
 constexpr long long ps4SoftwarePixelRate=1920LL*1080*30;
 inline bool ps4WithinLimits(const StreamSettings& s) noexcept {
- if(s.hardware())return s.mode==VideoMode::h264Hardware&&s.width<=1920&&s.height<=1080&&s.fps<=60;
+ if(s.hardware()) {
+  if(s.width>1920||s.height>1080||s.fps>60)return false;
+  return s.mode==VideoMode::h264Hardware||(s.mode==VideoMode::hevcMain10SdrHardware&&ps4HevcAvailable());
+ }
  return static_cast<long long>(s.width)*s.height*s.fps<=ps4SoftwarePixelRate;
 }
 #endif

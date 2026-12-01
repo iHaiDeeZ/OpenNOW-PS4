@@ -1053,7 +1053,11 @@ void streamPane(Canvas& c, const Model& m) {
         case StreamRow::codec: {
             head="Codec";
             const bool hevc=m.caps.hevcSdr||m.caps.hevcHdr;
+#ifdef OPENNOW_PS4
+            sub=!d.hardware()?"Software decodes H.264 only":!hevc?"HEVC needs a PS4 Pro":"AV1 is unavailable in this port";
+#else
             sub=!d.hardware()?"Software decodes H.264 only":!hevc?"HEVC isn\xE2\x80\x99t qualified on this PS4":"AV1 is unavailable in this port";
+#endif
             if(!d.hardware()||!hevc)subColor=yellow;
             const Option o[]={{"H.264",!d.tenBit(),d.hardware()&&!m.caps.h264Hardware},{"HEVC",d.tenBit(),!d.hardware()||!hevc},{"AV1",false,true}};
             segments(c,m,1,rx,cy,o,3);
@@ -1133,7 +1137,8 @@ void displayPane(Canvas& c, const Model& m) {
     }
     // No startup test streams on PS4: the output is what VideoOut reported, the decoder is Videodec2.
     info("Video output","Reported by the PS4 at startup \xC2\xB7 OpenNOW draws 1920\xC3\x97" "1080 SDR",outputLabel(m));
-    info("Hardware video","PS4 video decoder \xC2\xB7 Settings > Streaming > Decoding",m.caps.h264Hardware?"H.264 up to 1080p60":"Software decoding only");
+    info("Hardware video","PS4 video decoder \xC2\xB7 Settings > Streaming > Decoding",
+         m.caps.hevcSdr?"H.264 \xC2\xB7 HEVC up to 1080p60":m.caps.h264Hardware?"H.264 up to 1080p60":"Software decoding only");
 #else
     info("Video output","VideoOut mode chosen at startup",outputLabel(m));
     char codecs[96]{};

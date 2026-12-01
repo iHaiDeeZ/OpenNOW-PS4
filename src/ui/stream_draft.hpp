@@ -32,9 +32,10 @@ inline StreamSettings stepController(StreamSettings s,ControllerRow row,int dire
 }
 
 #ifdef OPENNOW_PS4
-// The PS4 plays H.264 up to 1920×1080 either way: 60 FPS in hardware, and in software as many frames as
-// the Jaguar decodes at that size (ps4SoftwarePixelRate: 30 at 1080p, 60 at 720p). Same limits as
-// gpu::settingsAvailable, so the steppers never reach a draft that can't be saved.
+// The PS4 plays up to 1920×1080 either way: 60 FPS in hardware (H.264, and HEVC on a Pro), and in
+// software (H.264) as many frames as the Jaguar decodes at that size (ps4SoftwarePixelRate: 30 at
+// 1080p, 60 at 720p). Same limits as gpu::settingsAvailable, so the steppers never reach a draft that
+// can't be saved.
 inline int maxWidth(const StreamSettings&) noexcept {return 1920;}
 inline int maxHeight(const StreamSettings&) noexcept {return 1080;}
 inline int maxFps(const StreamSettings& s) noexcept {
@@ -196,7 +197,8 @@ inline const char* settingsProblem(const StreamSettings& s,bool available) noexc
 #ifdef OPENNOW_PS4
     // Valid, but beyond what the PS4 plays (ps4WithinLimits): say which limit.
     if(available)return nullptr;
-    if(s.tenBit())return "HEVC isn\xE2\x80\x99t available on PS4";
+    if(s.hdr())return "HDR isn\xE2\x80\x99t available on PS4";
+    if(s.tenBit()&&!ps4HevcAvailable())return "HEVC needs a PS4 Pro";
     if(s.width>1920||s.height>1080)return "Resolution must be even, 320\xC3\x97" "180 to 1920\xC3\x97" "1080";
     if(s.hardware())return "Hardware decoding allows 30 to 60 FPS";
     return "Software decoding keeps up with 1080p at 30 FPS or 720p at 60 FPS";
