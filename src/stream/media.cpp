@@ -12,6 +12,9 @@
 #include <ctime>
 #include <algorithm>
 #include <cerrno>
+#ifdef OPENNOW_PS4
+#include <emmintrin.h>
+#endif
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/log.h>
@@ -57,20 +60,26 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  if((requestedAudioChannels!=2&&requestedAudioChannels!=6&&requestedAudioChannels!=8)||audio::requestedChannels(settings.audio_mode,requestedAudioChannels)!=requestedAudioChannels)return false;
  settings_=settings;presented=0;actualHdr=false;frames=0;dropped=0;videoUnits=0;audioPackets=0;audioErrors=0;audioRecovered=0;audioConcealed=0;audioUnderruns=0;decodeError=0;fresh_=false;recovery_.reset();queueDrops=0;corruptFrames=0;recoveryResets=0;idrFrames=0;decodedWidth=0;decodedHeight=0;videoBytes=0;
 #ifdef OPENNOW_PS4
- // "H.264 hardware" on the PS4 is the Videodec2 decoder feeding the CPU canvas.
- const bool wantHardware=settings_.mode==VideoMode::h264Hardware;
- if(wantHardware)settings_.mode=VideoMode::h264Software;
+ // "Hardware" on the PS4 is the Videodec2 decoder feeding the CPU canvas: H.264 on any PS4,
+ // with FFmpeg kept ready as its fallback, or HEVC on a Pro, which has none (the kit's FFmpeg
+ // decodes H.264 only). An HEVC stream keeps its mode, so codec() still says HEVC.
+ const bool wantHardware=settings_.hardware();
+ const bool hevc=settings_.codec()==VideoCodec::hevc;
+ if(settings_.mode==VideoMode::h264Hardware)settings_.mode=VideoMode::h264Software;
+ const bool ffmpeg=!hevc;
+#else
+ const bool ffmpeg=!settings_.hardware();
 #endif
  audioChannels=0;audioBytes=0;audioSamples=0;audioQueueFrames=0;audioQueuePeak=0;audioDroppedFrames=0;audioOutputErrors=0;audioFecAttempts=0;audioStereoFallbacks=0;
  queueDepth=0;queuePeak=0;decodeCalls=0;gpuCalls=0;decodeUs=0;decodeMaxUs=0;queueMaxUs=0;gpuUs=0;gpuMaxUs=0;
- if(settings_.hardware()){
+ if(!ffmpeg){
 #ifdef OPENNOW_GPU
   if(!gpu::available())return false;
   const auto allocation=gpu::allocationFor(settings_);
   const auto output=video::nativeMode(settings_);
   if(!allocation||!output)return false;nativeMode_=*allocation;
   if(!nativeDecoder_.open(nativeMode_)||!nativeDecoder_.expectOutput(*output)){decodeError=nativeDecoder_.error();nativeDecoder_.close();return false;}
- #else
+ #elif !defined(OPENNOW_PS4)
   return false;
  #endif
  } else {
@@ -116,7 +125,7 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  if(!gpuVideo_.load())for(auto*& buffer:frames_){if(!buffer)buffer=static_cast<std::uint32_t*>(std::aligned_alloc(64,1920*1080*4));framesReady=framesReady&&buffer;}
  pendingFrame_=av_frame_alloc();framesReady=framesReady&&pendingFrame_;
  pthread_mutex_lock(&frameLock_);front_=ready_=-1;pthread_mutex_unlock(&frameLock_);
- pending_={};converting_=false;convertSkipped=0;convertUs=0;convertMaxUs=0;presentUs=0;presentMaxUs=0;conversions=0;
+ pending_={};converting_=false;convertSkipped=0;convertUs=0;convertMaxUs=0;presentUs=0;presentMaxUs=0;narrowUs=0;conversions=0;
 #else
  if(!settings_.hardware())pixels_=static_cast<std::uint32_t*>(std::calloc(1920*1080,4));
 #endif
@@ -126,19 +135,29 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  const char* hardwareMark=opennow_storage_file("hwdec.try");
  bool previousCrash=false;
  if(FILE* f=std::fopen(hardwareMark,"rb")){std::fclose(f);previousCrash=true;std::remove(hardwareMark);}
- if(wantHardware&&previousCrash)opennow_media_note("HWDEC skipped: the last hardware start did not finish; software decoding (try again next stream)");
+ if(wantHardware&&previousCrash) {
+  if(hevc){opennow_media_note("HWDEC skipped: the last hardware start did not finish, and HEVC has no software decoder (try again next stream)");stop();return false;}
+  opennow_media_note("HWDEC skipped: the last hardware start did not finish; software decoding (try again next stream)");
+ }
  if(wantHardware&&!previousCrash) {
   if(FILE* f=std::fopen(hardwareMark,"wb"))std::fclose(f);
-  // GPU presentation: Videodec2 writes its pictures straight into the presenter's pool.
+  // GPU presentation: Videodec2 writes its pictures straight into the presenter's pool. HEVC's
+  // 10-bit pictures aren't NV12: the converter narrows them for the GPU, so it reads them.
   const auto pool=gpuVideo_.load()?ps4gpu::decoderPool():ps4gpu::Pool{};
   ps4Decoder_.usePictureMemory(pool.base,pool.bytes);
-  ps4Decoder_.setCpuReads(!gpuVideo_.load());
-  const bool opened=ps4Decoder_.open(static_cast<unsigned>(settings_.width),static_cast<unsigned>(settings_.height),static_cast<unsigned>(settings_.fps));
+  ps4Decoder_.setCpuReads(!gpuVideo_.load()||hevc);
+  const bool opened=ps4Decoder_.open(hevc?video::Ps4VideoDecoder::Codec::hevc:video::Ps4VideoDecoder::Codec::h264,
+   static_cast<unsigned>(settings_.width),static_cast<unsigned>(settings_.height),static_cast<unsigned>(settings_.fps));
   // Pictures outside the pool are copied for the GPU by the converter, which reads them.
   if(opened&&gpuVideo_.load()&&!ps4Decoder_.picturesExternal())ps4Decoder_.setCpuReads(true);
-  std::remove(hardwareMark);
-  char note[120];std::snprintf(note,sizeof(note),"HWDEC %s (error %x); %s decoding",opened?"ready":"unavailable",ps4Decoder_.error(),opened?"hardware":"software");opennow_media_note(note);
+  // HEVC keeps the marker until its first picture: Media::decode or stop() drops it.
+  if(opened&&hevc)hevcMarkHeld_=true;else std::remove(hardwareMark);
+  char note[120];
+  if(hevc)std::snprintf(note,sizeof(note),"HWDEC HEVC %s (error %x, resource %x)",opened?"ready":"unavailable; no software HEVC",ps4Decoder_.error(),ps4Decoder_.resource());
+  else std::snprintf(note,sizeof(note),"HWDEC %s (error %x); %s decoding",opened?"ready":"unavailable",ps4Decoder_.error(),opened?"hardware":"software");
+  opennow_media_note(note);
   ps4Hardware_=opened;
+  if(hevc&&!opened){decodeError=ps4Decoder_.error();stop();return false;}
  }
 #endif
 #ifdef OPENNOW_PS4
@@ -183,6 +202,7 @@ void Media::stop() noexcept {
  ps4Decoder_.close();ps4Hardware_=false;
  // (closing ended the decoder's pictures; upload slots are free once neither ready nor shown)
  pthread_mutex_lock(&frameLock_);gpuReady_=gpuShown_=GpuPicture{};pthread_mutex_unlock(&frameLock_);
+ releaseHevcMark();   // a clean stop: whatever the first HEVC decode did, it came back
  #endif
  avcodec_free_context(&codec_);if(scaler_){sws_freeContext(scaler_);scaler_=nullptr;}
  compressed_.close();
@@ -227,6 +247,44 @@ bool Media::video(const std::uint8_t* data,std::size_t size) noexcept {
 namespace {
 void keepBuffer(void*,std::uint8_t*) {}
 void raisePriority(int priority) noexcept {scePthreadSetprio(scePthreadSelf(),priority);}
+// 10-bit samples in 16-bit words -> 8 bits, rounded: `shift` 2 for values in the low bits,
+// 8 for P010. `count` samples a row (the width for luma, also for interleaved chroma).
+void narrowPlane(const std::uint8_t* from,unsigned fromPitch,std::uint8_t* to,unsigned toPitch,unsigned count,unsigned rows,unsigned shift) noexcept {
+ const __m128i bits=_mm_cvtsi32_si128(static_cast<int>(shift)),half=_mm_set1_epi16(static_cast<short>(1u<<(shift-1)));
+ for(unsigned y=0;y<rows;++y) {
+  const auto* source=reinterpret_cast<const std::uint16_t*>(from+std::size_t(y)*fromPitch);
+  auto* target=to+std::size_t(y)*toPitch;
+  unsigned x=0;
+  for(;x+16<=count;x+=16) {
+   const __m128i a=_mm_srl_epi16(_mm_adds_epu16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(source+x)),half),bits);
+   const __m128i b=_mm_srl_epi16(_mm_adds_epu16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(source+x+8)),half),bits);
+   _mm_storeu_si128(reinterpret_cast<__m128i*>(target+x),_mm_packus_epi16(a,b));
+  }
+  for(;x<count;++x){const unsigned v=(source[x]+(1u<<(shift-1)))>>shift;target[x]=static_cast<std::uint8_t>(v>255?255:v);}
+ }
+}
+}
+void Media::releaseHevcMark() noexcept {
+ if(hevcMarkHeld_.exchange(false))std::remove(opennow_storage_file("hwdec.try"));
+}
+bool Media::ps4HevcUsable(const StreamSettings& settings) noexcept {
+ if(settings.codec()!=VideoCodec::hevc||!video::Ps4VideoDecoder::hevcSupported())return false;
+ const char* mark=opennow_storage_file("hwdec.try");
+ if(FILE* f=std::fopen(mark,"rb")) {
+  std::fclose(f);std::remove(mark);
+  opennow_media_note("HWDEC HEVC skipped at launch: the last hardware start did not finish (H.264 this time, HEVC again next launch)");
+  return false;
+ }
+ if(FILE* f=std::fopen(mark,"wb"))std::fclose(f);
+ bool opened;
+ {
+  video::Ps4VideoDecoder probe;
+  opened=probe.open(video::Ps4VideoDecoder::Codec::hevc,static_cast<unsigned>(settings.width),static_cast<unsigned>(settings.height),static_cast<unsigned>(settings.fps));
+  char note[120];std::snprintf(note,sizeof(note),"HWDEC HEVC launch check %dx%d@%d: %s (error %x, resource %x)",settings.width,settings.height,settings.fps,
+   opened?"opens":"refused",probe.error(),probe.resource());opennow_media_note(note);
+ }
+ std::remove(mark);
+ return opened;
 }
 void Media::dropPending() noexcept {
  if(pending_.kind==1)ps4Decoder_.release(pending_.picture);
@@ -240,8 +298,9 @@ void Media::drainConversion() noexcept {
  pthread_mutex_unlock(&convertLock_);
 }
 void Media::handOff(int kind,const video::Ps4VideoDecoder::Picture* picture,AVFrame* frame,std::uint64_t epoch) noexcept {
- // GPU presentation: a Videodec2 picture in the presenter's pool is shown where it lies.
- if(kind==1&&gpuVideo_.load()&&ps4gpu::sampleable(picture->luma)) {
+ // GPU presentation: a Videodec2 picture in the presenter's pool is shown where it lies, if it is
+ // NV12 (HEVC's 16-bit samples are narrowed by the converter's upload first).
+ if(kind==1&&gpuVideo_.load()&&picture->sampleBytes==1&&ps4gpu::sampleable(picture->luma)) {
   GpuPicture shown;shown.kind=1;shown.hw=*picture;shown.epoch=epoch;
   shown.video={ps4gpu::Video::Format::nv12,picture->luma,picture->chroma,nullptr,picture->width,picture->height,picture->pitch,picture->pitch,false,false};
   publishGpu(shown);
@@ -263,6 +322,10 @@ void* Media::convert(void* context) {
  AVFrame* working=av_frame_alloc();AVFrame* source=av_frame_alloc();AVFrame* target=av_frame_alloc();
  SwsContext* scaler=nullptr;int key[7]{};bool threadedFailed=false;
  SwsContext* toI420=nullptr;   // GPU presentation: software pictures in a format other than 4:2:0
+ // HEVC Main10 pictures come as 16-bit words: narrowed here to 8-bit NV12 (the screen is 8-bit
+ // SDR) so they take the same swscale path as H.264. Allocated on the first one.
+ constexpr unsigned narrowPitch=1920;constexpr std::size_t narrowBytes=std::size_t(narrowPitch)*1088*3/2;
+ std::uint8_t* narrow=nullptr;
  while(working&&source&&target) {
   pthread_mutex_lock(&self.convertLock_);
   while(self.running_&&!self.pending_.kind)pthread_cond_wait(&self.convertWake_,&self.convertLock_);
@@ -307,22 +370,37 @@ void* Media::convert(void* context) {
     const auto convertStart=sceKernelGetProcessTime();
     if(viewport.width!=1920||viewport.height!=1080)std::fill_n(pixels,1920*1080,video::packedVideoBlack(false));
     const AVFrame* input=working;
+    bool usable=true;
     if(job.kind==1) {
+     const std::uint8_t* luma=job.picture.luma;const std::uint8_t* chroma=job.picture.chroma;unsigned pitch=job.picture.pitch;
+     if(job.picture.sampleBytes==2) {
+      if(!narrow)narrow=static_cast<std::uint8_t*>(std::aligned_alloc(64,narrowBytes));
+      usable=narrow&&static_cast<unsigned>(width)<=narrowPitch&&std::size_t(narrowPitch)*height*3/2<=narrowBytes;
+      if(usable) {
+       const auto narrowStart=sceKernelGetProcessTime();
+       std::uint8_t* narrowChroma=narrow+std::size_t(narrowPitch)*height;
+       narrowPlane(luma,pitch,narrow,narrowPitch,static_cast<unsigned>(width),static_cast<unsigned>(height),job.picture.sampleShift);
+       narrowPlane(chroma,pitch,narrowChroma,narrowPitch,(static_cast<unsigned>(width)+1)&~1u,(static_cast<unsigned>(height)+1)/2,job.picture.sampleShift);
+       self.narrowUs+=sceKernelGetProcessTime()-narrowStart;
+       luma=narrow;chroma=narrowChroma;pitch=narrowPitch;
+      }
+     }
      source->format=AV_PIX_FMT_NV12;source->width=width;source->height=height;
-     source->data[0]=const_cast<std::uint8_t*>(job.picture.luma);source->data[1]=const_cast<std::uint8_t*>(job.picture.chroma);
-     source->linesize[0]=source->linesize[1]=static_cast<int>(job.picture.pitch);
-     source->buf[0]=av_buffer_create(source->data[0],static_cast<std::size_t>(job.picture.chroma-job.picture.luma)+std::size_t(job.picture.pitch)*job.picture.height/2,keepBuffer,nullptr,AV_BUFFER_FLAG_READONLY);
+     source->data[0]=const_cast<std::uint8_t*>(luma);source->data[1]=const_cast<std::uint8_t*>(chroma);
+     source->linesize[0]=source->linesize[1]=static_cast<int>(pitch);
+     source->buf[0]=av_buffer_create(source->data[0],static_cast<std::size_t>(chroma-luma)+std::size_t(pitch)*height/2,keepBuffer,nullptr,AV_BUFFER_FLAG_READONLY);
      input=source;
     }
     target->format=AV_PIX_FMT_RGBA;target->width=viewport.width;target->height=viewport.height;
     target->data[0]=reinterpret_cast<std::uint8_t*>(pixels+viewport.y*1920+viewport.x);target->linesize[0]=1920*4;
     target->buf[0]=av_buffer_create(reinterpret_cast<std::uint8_t*>(pixels),std::size_t(1920)*1080*4,keepBuffer,nullptr,0);
     int rc=-1;
-    if(!threadedFailed&&input->buf[0]&&target->buf[0]) {
+    if(!usable){}
+    else if(!threadedFailed&&input->buf[0]&&target->buf[0]) {
      rc=sws_scale_frame(scaler,target,input);
      if(rc<0){threadedFailed=true;char note[120];std::snprintf(note,sizeof(note),"VIDEO threaded conversion failed (%d); single-threaded from now on",rc);opennow_media_note(note);}
     }
-    if(rc<0)rc=sws_scale(scaler,input->data,input->linesize,0,height,target->data,target->linesize);
+    if(rc<0&&usable)rc=sws_scale(scaler,input->data,input->linesize,0,height,target->data,target->linesize);
     av_frame_unref(target);if(job.kind==1)av_frame_unref(source);
     const auto spent=sceKernelGetProcessTime()-convertStart;self.convertUs+=spent;if(spent>self.convertMaxUs.load())self.convertMaxUs=spent;++self.conversions;
     if(rc>=0){pthread_mutex_lock(&self.frameLock_);self.ready_=index;pthread_mutex_unlock(&self.frameLock_);}
@@ -332,7 +410,7 @@ void* Media::convert(void* context) {
   if(job.kind==1)self.ps4Decoder_.release(job.picture);else av_frame_unref(working);
   pthread_mutex_lock(&self.convertLock_);self.converting_=false;pthread_cond_broadcast(&self.convertWake_);pthread_mutex_unlock(&self.convertLock_);
  }
- sws_freeContext(scaler);sws_freeContext(toI420);av_frame_free(&working);av_frame_free(&source);av_frame_free(&target);
+ sws_freeContext(scaler);sws_freeContext(toI420);av_frame_free(&working);av_frame_free(&source);av_frame_free(&target);std::free(narrow);
  return nullptr;
 }
 // GPU presentation. The newest picture waits in gpuReady_; one it replaces was never shown.
@@ -366,8 +444,16 @@ void Media::uploadGpu(const Pending& job,const AVFrame* frame,SwsContext*& toI42
   const unsigned pitch=(h.width+63)&~63u,chromaRows=(h.height+1)/2;
   if(std::size_t(pitch)*(h.height+chromaRows)>ps4gpu::uploadSlotBytes)return;
   std::uint8_t* chroma=at+std::size_t(pitch)*h.height;
-  copyPlane(at,pitch,h.luma,static_cast<int>(h.pitch),h.width,h.height);
-  copyPlane(chroma,pitch,h.chroma,static_cast<int>(h.pitch),(h.width+1)&~1u,chromaRows);
+  if(h.sampleBytes==2) {
+   // HEVC Main10: 16-bit samples narrowed to 8-bit NV12 on the way in (the presenter samples NV12).
+   const auto narrowStart=sceKernelGetProcessTime();
+   narrowPlane(h.luma,h.pitch,at,pitch,h.width,h.height,h.sampleShift);
+   narrowPlane(h.chroma,h.pitch,chroma,pitch,(h.width+1)&~1u,chromaRows,h.sampleShift);
+   narrowUs+=sceKernelGetProcessTime()-narrowStart;
+  } else {
+   copyPlane(at,pitch,h.luma,static_cast<int>(h.pitch),h.width,h.height);
+   copyPlane(chroma,pitch,h.chroma,static_cast<int>(h.pitch),(h.width+1)&~1u,chromaRows);
+  }
   picture.video={ps4gpu::Video::Format::nv12,at,chroma,nullptr,h.width,h.height,pitch,pitch,false,false};
  } else {
   if(!frame)return;
@@ -417,6 +503,7 @@ void* Media::decode(void* context) {
 #ifdef OPENNOW_PS4
  // Above the converter and the UI's bulk work, below the network thread.
  raisePriority(520);(void)colourKey;
+ video::HevcHeaders spsSeen;unsigned spsLogs=0,hevcFailures=0;
 #endif
 #ifdef OPENNOW_GPU
  video::HevcHeaders headers;unsigned headerLogs=0;
@@ -515,23 +602,49 @@ void* Media::decode(void* context) {
   }
  #endif
 #ifdef OPENNOW_PS4
+  const bool hevcStream=self.settings_.codec()==VideoCodec::hevc;
+  const bool keyframe=(hevcStream||self.ps4Hardware_.load())&&video::Recovery::hasIdr(data,size,hevcStream);
+  if(hevcStream&&keyframe&&spsLogs<3) {
+   // What the cloud really sends (bit depth, profile, colours): the first SPS and changes.
+   const auto previous=spsSeen;const bool valid=video::updateHevcHeaders(data,size,spsSeen);
+   if(valid&&(!spsLogs||previous.width!=spsSeen.width||previous.height!=spsSeen.height||previous.bit_depth!=spsSeen.bit_depth||previous.profile!=spsSeen.profile||
+      previous.primaries!=spsSeen.primaries||previous.transfer!=spsSeen.transfer||previous.matrix!=spsSeen.matrix||previous.full_range!=spsSeen.full_range)) {
+    char note[200];std::snprintf(note,sizeof(note),"HEVC SPS %ux%u profile=%u level=%u depth=%u colors=%u/%u/%u full=%d dpb=%u",spsSeen.width,spsSeen.height,spsSeen.profile,spsSeen.level,
+     spsSeen.bit_depth,spsSeen.primaries,spsSeen.transfer,spsSeen.matrix,spsSeen.full_range,spsSeen.max_dpb_frames);opennow_media_note(note);++spsLogs;
+   }
+  }
   if(self.ps4Hardware_.load()){
    if(decoderEpoch!=packetEpoch){self.drainConversion();self.ps4Decoder_.reset();decoderEpoch=packetEpoch;}
-   if(video::Recovery::hasIdr(data,size))++self.idrFrames;
+   if(keyframe)++self.idrFrames;
    video::Ps4VideoDecoder::Picture picture;
    const auto hardwareStart=sceKernelGetProcessTime();
    const auto result=self.ps4Decoder_.decode(data,size,unit.received,picture);
    {const auto spent=sceKernelGetProcessTime()-hardwareStart;++self.decodeCalls;self.decodeUs+=spent;if(spent>self.decodeMaxUs.load())self.decodeMaxUs=spent;}
+   if(result==video::Ps4VideoDecoder::Result::error&&hevcStream){
+    // No software HEVC to fall back to: start again from the next keyframe (the epoch change
+    // resets the decoder), and stop after a run of failures with no picture between them.
+    self.decodeError=self.ps4Decoder_.error();++self.dropped;
+    char note[140];
+    if(++hevcFailures<=4){
+     std::snprintf(note,sizeof(note),"HWDEC HEVC error %x (%u in a row); waiting for a keyframe",self.ps4Decoder_.error(),hevcFailures);opennow_media_note(note);
+     self.requireKeyframe();continue;
+    }
+    std::snprintf(note,sizeof(note),"HWDEC HEVC keeps failing (error %x); video stops (no software HEVC)",self.ps4Decoder_.error());opennow_media_note(note);
+    self.drainConversion();self.ps4Decoder_.close();self.ps4Hardware_=false;self.releaseHevcMark();continue;
+   }
    if(result==video::Ps4VideoDecoder::Result::error){
     char note[120];std::snprintf(note,sizeof(note),"HWDEC failed (error %x); switching to software decoding",self.ps4Decoder_.error());opennow_media_note(note);
     self.drainConversion();self.ps4Decoder_.close();self.ps4Hardware_=false;decoderEpoch=UINT64_MAX;self.requireKeyframe();continue;
    }
    if(result==video::Ps4VideoDecoder::Result::picture){
+    if(hevcStream){hevcFailures=0;self.releaseHevcMark();}   // the first HEVC picture came back
     ++self.frames;self.decodeError=0;self.decodedWidth=static_cast<int>(picture.width);self.decodedHeight=static_cast<int>(picture.height);
     self.handOff(1,&picture,nullptr,packetEpoch);
    }
    continue;
   }
+  // HEVC whose decoder stopped: FFmpeg here decodes H.264 only.
+  if(hevcStream||!self.codec_){++self.dropped;continue;}
 #endif
   if(av_new_packet(packet,size)<0)break;
   std::memcpy(packet->data,data,size);

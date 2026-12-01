@@ -298,10 +298,10 @@ for(unsigned i=0;i<64;++i)if(!peer_connection_loop(pc_)||failed_)break;
      const bool gpu=media_.gpuVideo();
      const auto g=ps4gpu::stats(),base=media_.gpuBaseline();
      const unsigned long long presentUs=gpu?g.cpuUs-base.cpuUs:media_.presentUs.load(),presentMaxUs=gpu?g.cpuMaxUs:media_.presentMaxUs.load();
-     std::fprintf(live,"hw=%d hw_pictures=%llu hw_copy_us=%llu hw_decode_us=%llu hw_decode_max_us=%llu hw_flush_us=%llu hw_flush_max_us=%llu hw_flush_calls=%llu hw_lines_us=%llu conversions=%u convert_us=%llu convert_max_us=%llu convert_skipped=%u convert_threads=%d present_us=%llu present_max_us=%llu video_kbps_recent=%u video_kbps_average=%llu\n",
-      media_.ps4Hardware(),static_cast<unsigned long long>(h.pictures),static_cast<unsigned long long>(h.copyUs),static_cast<unsigned long long>(h.decodeUs),static_cast<unsigned long long>(h.decodeMaxUs),
+     std::fprintf(live,"hw=%d hw_codec=%s hw_pictures=%llu hw_copy_us=%llu hw_decode_us=%llu hw_decode_max_us=%llu hw_flush_us=%llu hw_flush_max_us=%llu hw_flush_calls=%llu hw_lines_us=%llu conversions=%u convert_us=%llu convert_max_us=%llu narrow_us=%llu convert_skipped=%u convert_threads=%d present_us=%llu present_max_us=%llu video_kbps_recent=%u video_kbps_average=%llu\n",
+      media_.ps4Hardware(),settings_.codec()==VideoCodec::hevc?"hevc":"h264",static_cast<unsigned long long>(h.pictures),static_cast<unsigned long long>(h.copyUs),static_cast<unsigned long long>(h.decodeUs),static_cast<unsigned long long>(h.decodeMaxUs),
       static_cast<unsigned long long>(h.flushUs),static_cast<unsigned long long>(h.flushMaxUs),static_cast<unsigned long long>(h.flushCalls),static_cast<unsigned long long>(h.linesUs),
-      media_.conversions.load(),static_cast<unsigned long long>(media_.convertUs.load()),static_cast<unsigned long long>(media_.convertMaxUs.load()),media_.convertSkipped.load(),gpu?0:Media::convertThreads,
+      media_.conversions.load(),static_cast<unsigned long long>(media_.convertUs.load()),static_cast<unsigned long long>(media_.convertMaxUs.load()),static_cast<unsigned long long>(media_.narrowUs.load()),media_.convertSkipped.load(),gpu?0:Media::convertThreads,
       presentUs,presentMaxUs,kbps,
       now>started_?static_cast<unsigned long long>(bytes)*8000ull/(now-started_):0ull);
      std::fprintf(live,"hw_units=%llu hw_au_avg_bytes=%llu hw_au_max_bytes=%llu hw_decode_hist_ms=<4:%llu,<8:%llu,<12:%llu,<16:%llu,<24:%llu,>=24:%llu\n",

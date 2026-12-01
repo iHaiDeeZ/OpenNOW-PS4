@@ -2,6 +2,14 @@
 // PS4 libSceVideodec2 backend. The call sequence follows the PS5 backend
 // (native/hardware_decoder.cpp, from ProsperoLight and Kodi PS5); the PS4
 // structure layouts follow shadPS4 (src/core/libraries/videodec/videodec2.h).
+//
+// What the 14.02 libSceVideodec2/libSceVdecCore check (read from the firmware's
+// own modules): resourceType 1 runs the CPU entropy decoder (libSceVdecSavc*, or
+// libSceVdecShevc for HEVC) with GPU compute; 0xB6C8 is H.264 only; 0x12384 is
+// accepted only in NEO mode on the Pro's SoC. HEVC is codecType 0xEE049 with
+// profile 1 (Main) or 2 (Main10, 10-bit output) and a level of 30 x the level
+// number (123 = 4.1). sceVideodec2CreateHevcDecoder is the same function as
+// sceVideodec2CreateDecoder.
 #include "ps4_video_decoder.hpp"
 #include "hardware_video_contract.hpp"
 #include <cstdio>
@@ -72,7 +80,8 @@ namespace opennow::video {
 namespace {
 constexpr int wbOnion=0,wcGarlic=3;          // CPU-cached / GPU-only memory types
 constexpr int cpuGpuRw=0x33,cpuWriteGpuRw=0x32;
-constexpr std::uint32_t videodec2Module=0xCF,avcCodec=1;
+constexpr std::uint32_t videodec2Module=0xCF;
+constexpr std::uint32_t neoResource=0x12384;   // Videodec2's PS4 Pro (NEO mode) resource type
 std::size_t alignUp(std::uint64_t n,std::size_t to) noexcept {
  if(n>std::numeric_limits<std::size_t>::max()-to)return 0;
  return (static_cast<std::size_t>(n)+to-1)&~(to-1);
@@ -101,11 +110,24 @@ void Ps4VideoDecoder::release(Memory& mem) noexcept {
  mem={};
 }
 
-bool Ps4VideoDecoder::open(unsigned width,unsigned height,unsigned fps) noexcept {
- close();error_=0;notes_=0;timing_={};
- const auto mode=nativeMode(NativeCodec::h264,width,height,fps);
+bool Ps4VideoDecoder::hevcSupported() noexcept {
+ static const bool neo=sceKernelIsNeoMode()==1;
+ return neo;
+}
+}
+namespace opennow {
+bool ps4HevcAvailable() noexcept { return video::Ps4VideoDecoder::hevcSupported(); }
+}
+namespace opennow::video {
+
+bool Ps4VideoDecoder::open(Codec codec,unsigned width,unsigned height,unsigned fps) noexcept {
+ close();error_=0;notes_=0;timing_={};codec_=codec;resource_=0;layout_=0;
+ const bool hevc=codec==Codec::hevc;
+ // HEVC opens as Main10: a Main10 decoder also takes 8-bit (Main) streams.
+ const auto mode=nativeMode(hevc?NativeCodec::hevc_main10_sdr:NativeCodec::h264,width,height,fps);
  if(!mode)return fail(-2);
  char text[256];
+ if(hevc&&!hevcSupported()){note("HWDEC HEVC needs a PS4 Pro in NEO mode");return fail(-9);}
  // libSceVdecCore calls into libSceGnmDriver, which an app that never draws with
  // GNM does not load: the first call ends the app (0xa0020101). Load it first.
  static const int gnm=[]{
@@ -136,7 +158,7 @@ bool Ps4VideoDecoder::open(unsigned width,unsigned height,unsigned fps) noexcept
  if(rc||!queue_){queue_=nullptr;std::snprintf(text,sizeof(text),"HWDEC compute queue rc=%x",rc);note(text);close();return fail(rc?rc:-1);}
 
  Ps4Vd2DecoderConfig config{};config.size=sizeof(config);
- config.codecType=avcCodec;config.profile=mode->profile;config.maxLevel=mode->level;
+ config.codecType=mode->codec_type;config.profile=mode->profile;config.maxLevel=mode->level;
  config.maxWidth=static_cast<std::int32_t>(mode->visible_width);config.maxHeight=static_cast<std::int32_t>(mode->coded_height);
  config.maxDpbFrames=static_cast<std::int32_t>(nativeDpbFrames(*mode));config.pipelineDepth=1;
  // Videodec2 runs its own CPU worker threads at this priority (256 highest .. 767). Left at the
@@ -144,47 +166,58 @@ bool Ps4VideoDecoder::open(unsigned width,unsigned height,unsigned fps) noexcept
  // them under audio (400), the screen (470) and the network thread (480).
  config.computeQueue=reinterpret_cast<std::uint64_t>(queue_);config.cpuAffinity=0x3f;config.cpuPriority=490;
  config.optimizeProgressive=1;
- Ps4Vd2DecoderMemory memory{};memory.size=sizeof(memory);
- // The resource type the PS4 library wants is not documented publicly; try both.
- for(std::uint32_t resource:{1u,0u}) {
-  config.resourceType=resource;memory={};memory.size=sizeof(memory);
+ // H.264 has always taken 1 (0 is refused). HEVC: 1 is the path H.264 already runs on
+ // (libSceVdecShevc instead of Savc); 0x12384 is the Pro's own one, tried when 1 fails.
+ const std::uint32_t avcResources[]={1u,0u},hevcResources[]={1u,neoResource};
+ rc=-1;
+ for(std::uint32_t resource:hevc?hevcResources:avcResources) {
+  config.resourceType=resource;
+  Ps4Vd2DecoderMemory memory{};memory.size=sizeof(memory);
   rc=sceVideodec2QueryDecoderMemoryInfo(&config,&memory);
-  std::snprintf(text,sizeof(text),"HWDEC query resource=%u rc=%x cpu=%llu gpu=%llu shared=%llu frame=%llu align=%u",resource,rc,
+  std::snprintf(text,sizeof(text),"HWDEC query %s resource=%x profile=%u level=%u %dx%d dpb=%d rc=%x cpu=%llu gpu=%llu shared=%llu frame=%llu align=%u",
+   hevc?"HEVC":"H264",resource,config.profile,config.maxLevel,config.maxWidth,config.maxHeight,config.maxDpbFrames,rc,
    static_cast<unsigned long long>(memory.cpuSize),static_cast<unsigned long long>(memory.gpuSize),static_cast<unsigned long long>(memory.cpuGpuSize),
    static_cast<unsigned long long>(memory.maxFrameSize),memory.frameAlignment);note(text);
-  if(!rc)break;
+  if(rc)continue;
+  const std::size_t frameAlign=memory.frameAlignment>0x4000?memory.frameAlignment:0x4000;
+  if(frameAlign&(frameAlign-1)){rc=-3;continue;}
+  cpuBytes_=alignUp(memory.cpuSize,0x4000);frameBytes_=alignUp(memory.maxFrameSize,frameAlign);
+  // At least an 8-bit picture; decode() checks each picture's real size (10-bit output
+  // takes 16 bits a sample) against the slot.
+  const std::size_t minimum=std::size_t(mode->visible_width)*mode->visible_height*3/2;
+  if(!frameBytes_||frameBytes_<minimum){
+   std::snprintf(text,sizeof(text),"HWDEC frame size %zu below the %zu the picture needs",frameBytes_,minimum);note(text);
+   releaseDecoderMemory();rc=-4;continue;
+  }
+  if(cpuBytes_){
+   rc=sceKernelMapNamedFlexibleMemory(&cpu_,cpuBytes_,3,0,"OpenNowVdecCpu");
+   if(rc||!cpu_){cpu_=nullptr;releaseDecoderMemory();rc=rc?rc:-1;continue;}
+  }
+  memory.cpu=cpu_;memory.cpuSize=cpuBytes_;
+  // GPU presentation: the pictures go where the GPU samples them (the same CPU-cached, GPU-coherent
+  // memory type as below), if they fit and the start is aligned as the decoder asks.
+  const std::size_t pictureBytes=frameBytes_*slots;
+  picturesExternal_=external_.base&&pictureBytes<=external_.bytes&&!(reinterpret_cast<std::uintptr_t>(external_.base)&(frameAlign-1));
+  if(picturesExternal_)pictures_={external_.base,pictureBytes,-1};
+  if(external_.base){
+   std::snprintf(text,sizeof(text),"HWDEC pictures %s (%zu of %zu bytes)",picturesExternal_?"in the GPU pool":"in decoder memory: the GPU pool doesn't fit them",
+    pictureBytes,external_.bytes);note(text);
+  }
+  // Output frames are read by the CPU: cached (WB onion), flushed before each read.
+  if(!allocate(alignUp(memory.gpuSize,0x4000),wcGarlic,cpuWriteGpuRw,0x4000,gpu_)||
+     !allocate(alignUp(memory.cpuGpuSize,0x4000),wbOnion,cpuGpuRw,0x4000,shared_)||
+     !allocate(inputCapacity,wbOnion,cpuGpuRw,0x4000,input_)||
+     (!picturesExternal_&&!allocate(pictureBytes,wbOnion,cpuGpuRw,frameAlign,pictures_))){
+   rc=error_;std::snprintf(text,sizeof(text),"HWDEC direct memory rc=%x",rc);note(text);releaseDecoderMemory();continue;
+  }
+  memory.gpu=gpu_.address;memory.gpuSize=gpu_.bytes;memory.cpuGpu=shared_.address;memory.cpuGpuSize=shared_.bytes;
+  rc=sceVideodec2CreateDecoder(&config,&memory,&decoder_);
+  std::snprintf(text,sizeof(text),"HWDEC create %s resource=%x rc=%x %ux%u (coded %u) level=%u dpb=%u frame=%zu",hevc?"HEVC":"H264",resource,rc,
+   mode->visible_width,mode->visible_height,mode->coded_height,mode->level,nativeDpbFrames(*mode),frameBytes_);note(text);
+  if(!rc&&decoder_){resource_=resource;break;}
+  decoder_=nullptr;rc=rc?rc:-1;releaseDecoderMemory();
  }
- if(rc){close();return fail(rc);}
- const std::size_t frameAlign=memory.frameAlignment>0x4000?memory.frameAlignment:0x4000;
- if(frameAlign&(frameAlign-1)){close();return fail(-3);}
- cpuBytes_=alignUp(memory.cpuSize,0x4000);frameBytes_=alignUp(memory.maxFrameSize,frameAlign);
- const std::size_t minimum=std::size_t(mode->pitch_components)*mode->coded_height*3/2;
- if(!frameBytes_||frameBytes_<minimum){close();return fail(-4);}
- if(cpuBytes_){
-  rc=sceKernelMapNamedFlexibleMemory(&cpu_,cpuBytes_,3,0,"OpenNowVdecCpu");
-  if(rc||!cpu_){cpu_=nullptr;close();return fail(rc?rc:-1);}
- }
- memory.cpu=cpu_;memory.cpuSize=cpuBytes_;
- // GPU presentation: the pictures go where the GPU samples them (the same CPU-cached, GPU-coherent
- // memory type as below), if they fit and the start is aligned as the decoder asks.
- const std::size_t pictureBytes=frameBytes_*slots;
- picturesExternal_=external_.base&&pictureBytes<=external_.bytes&&!(reinterpret_cast<std::uintptr_t>(external_.base)&(frameAlign-1));
- if(picturesExternal_)pictures_={external_.base,pictureBytes,-1};
- if(external_.base){
-  std::snprintf(text,sizeof(text),"HWDEC pictures %s (%zu of %zu bytes)",picturesExternal_?"in the GPU pool":"in decoder memory: the GPU pool doesn't fit them",
-   pictureBytes,external_.bytes);note(text);
- }
- // Output frames are read by the CPU: cached (WB onion), flushed before each read.
- if(!allocate(alignUp(memory.gpuSize,0x4000),wcGarlic,cpuWriteGpuRw,0x4000,gpu_)||
-    !allocate(alignUp(memory.cpuGpuSize,0x4000),wbOnion,cpuGpuRw,0x4000,shared_)||
-    !allocate(inputCapacity,wbOnion,cpuGpuRw,0x4000,input_)||
-    (!picturesExternal_&&!allocate(pictureBytes,wbOnion,cpuGpuRw,frameAlign,pictures_))){
-  const int saved=error_;std::snprintf(text,sizeof(text),"HWDEC direct memory rc=%x",saved);note(text);close();return fail(saved);
- }
- memory.gpu=gpu_.address;memory.gpuSize=gpu_.bytes;memory.cpuGpu=shared_.address;memory.cpuGpuSize=shared_.bytes;
- rc=sceVideodec2CreateDecoder(&config,&memory,&decoder_);
- std::snprintf(text,sizeof(text),"HWDEC create rc=%x %ux%u (coded %u) level=%u dpb=%u frame=%zu",rc,mode->visible_width,mode->visible_height,mode->coded_height,mode->level,nativeDpbFrames(*mode),frameBytes_);note(text);
- if(rc||!decoder_){decoder_=nullptr;close();return fail(rc?rc:-1);}
+ if(!decoder_){close();return fail(rc);}
  visibleHeight_=height;
  return reset();
 }
@@ -221,7 +254,7 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
  }
  if(((rc||output.error)&&notes_<6)||(output.valid&&notes_<2)) {
   ++notes_;char text[300];
-  std::snprintf(text,sizeof(text),"HWDEC decode rc=%x flush=%d accepted=%u valid=%u error=%u count=%u codec=%u %ux%u pitch=%u pitchBytes=%u format=%u bytes=%llu",
+  std::snprintf(text,sizeof(text),"HWDEC decode rc=%x flush=%d accepted=%u valid=%u error=%u count=%u codec=%x %ux%u pitch=%u pitchBytes=%u format=%x bytes=%llu",
    rc,flushed,accepted,output.valid,output.error,output.pictureCount,output.codec,output.width,output.height,output.pitch,output.pitchBytes,output.frameFormat,
    static_cast<unsigned long long>(output.bufferSize));note(text);
  }
@@ -230,21 +263,55 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
  if(!output.valid)return Result::none;
  unsigned returned=slots;
  for(unsigned i=0;i<slots;++i)if(output.buffer==slotAddress(i)){returned=i;break;}
- const unsigned pitch=output.pitchBytes?output.pitchBytes:output.pitch;
- // Only linear NV12 (format 0) is read here; anything else falls back to software.
+ const unsigned pitch=output.pitchBytes?output.pitchBytes:output.pitch;   // bytes
+ // Only linear output (format 0) is read here; anything else is an error.
  if(returned==slots||output.frameFormat!=0||!pitch||output.width<16||output.height<16||
-    std::size_t(pitch)*output.height*3/2>frameBytes_){fail(-8);return Result::error;}
+    output.width>pitch||std::size_t(pitch)*output.height*3/2>frameBytes_) {
+  if(notes_<8){
+   ++notes_;char text[200];
+   std::snprintf(text,sizeof(text),"HWDEC picture refused: buffer=%p ours=%d format=%x %ux%u pitch=%u pitchBytes=%u slot=%zu",
+    output.buffer,returned<slots,output.frameFormat,output.width,output.height,output.pitch,output.pitchBytes,frameBytes_);note(text);
+  }
+  fail(-8);return Result::error;
+ }
  const std::size_t planes=std::size_t(pitch)*output.height*3/2;
  stage=sceKernelGetProcessTime();
  // Drop stale cached lines from this slot's last CPU read. The GPU doesn't need it: it reads
- // memory, and every submission starts by invalidating the GPU's own caches.
- if(cpuReads_.load())flushLines(output.buffer,planes);
+ // memory, and every submission starts by invalidating the GPU's own caches. HEVC's first
+ // pictures are read here to tell 8- from 10-bit output (sampleLayout), so they get it anyway.
+ if(cpuReads_.load()||(codec_==Codec::hevc&&!layout_))flushLines(output.buffer,planes);
  timing_.linesUs+=sceKernelGetProcessTime()-stage;++timing_.pictures;
  pool_[returned].store(Slot::picture);
  const auto* base=static_cast<const std::uint8_t*>(output.buffer);
- out={base,base+std::size_t(pitch)*output.height,output.width,visibleHeight_&&visibleHeight_<output.height?visibleHeight_:output.height,pitch,returned,
-      generation_.load()};
+ const unsigned height=visibleHeight_&&visibleHeight_<output.height?visibleHeight_:output.height;
+ // H.264 is NV12. HEVC opens as Main10 and may write 16-bit words: see what this one holds.
+ const unsigned layout=codec_==Codec::hevc?sampleLayout(base,output.width,height,pitch,output.pitch,output.pitchBytes):8u;
+ out={base,base+std::size_t(pitch)*output.height,output.width,height,pitch,returned,generation_.load(),layout==8?1u:2u,layout==8?0u:layout-10};
  return Result::picture;
+}
+
+// What a HEVC picture's luma words hold: 8 (8-bit NV12), 12 (10-bit values in the low bits of
+// 16-bit words, as the PS5's Videodec2 writes Main10) or 18 (10-bit values in the high bits,
+// P010). Low-bit words never exceed 1023, so their high byte is at most 3; high-bit words have
+// their low six bits clear; 8-bit samples read in pairs show neither. Decided from the first
+// picture that isn't all zero and logged; until then, the low-bit layout when the pitch has
+// room for 16-bit samples.
+unsigned Ps4VideoDecoder::sampleLayout(const std::uint8_t* luma,unsigned width,unsigned height,unsigned pitch,unsigned samples,unsigned bytes) noexcept {
+ if(layout_)return layout_;
+ if(std::size_t(width)*2>pitch)layout_=8;   // no room for 16-bit samples
+ else {
+  std::uint16_t any=0;bool highByte=false,lowBits=false;
+  for(unsigned row=0;row<height;row+=height/16?height/16:1) {
+   const auto* line=reinterpret_cast<const std::uint16_t*>(luma+std::size_t(row)*pitch);
+   for(unsigned x=0;x<width;x+=7){const std::uint16_t w=line[x];any|=w;highByte=highByte||(w>>8)>3;lowBits=lowBits||(w&0x3F);}
+  }
+  if(!any)return 12;
+  layout_=!highByte?12:!lowBits?18:8;
+ }
+ char text[160];
+ std::snprintf(text,sizeof(text),"HWDEC HEVC output %s (pitch %u samples, %u bytes)",
+  layout_==8?"8-bit NV12":layout_==12?"10-bit in the low bits of 16-bit words":"10-bit in the high bits of 16-bit words (P010)",samples,bytes);note(text);
+ return layout_;
 }
 
 void Ps4VideoDecoder::release(const Picture& picture) noexcept {
@@ -260,12 +327,17 @@ bool Ps4VideoDecoder::reset() noexcept {
  ++generation_;clearPool();return true;
 }
 
+void Ps4VideoDecoder::releaseDecoderMemory() noexcept {
+ if(picturesExternal_)pictures_={};   // the presenter's memory, not ours to free
+ release(pictures_);release(input_);release(shared_);release(gpu_);
+ if(cpu_)sceKernelMunmap(cpu_,cpuBytes_);
+ cpu_=nullptr;cpuBytes_=frameBytes_=0;picturesExternal_=false;
+}
+
 void Ps4VideoDecoder::close() noexcept {
  if(decoder_){sceVideodec2DeleteDecoder(decoder_);decoder_=nullptr;}
  if(queue_){sceVideodec2ReleaseComputeQueue(queue_);queue_=nullptr;}
- if(picturesExternal_)pictures_={};   // the presenter's memory, not ours to free
- release(pictures_);release(input_);release(shared_);release(gpu_);release(compute_);
- if(cpu_)sceKernelMunmap(cpu_,cpuBytes_);
- cpu_=nullptr;cpuBytes_=frameBytes_=0;visibleHeight_=0;picturesExternal_=false;++generation_;clearPool();
+ releaseDecoderMemory();release(compute_);
+ visibleHeight_=0;++generation_;clearPool();
 }
 }

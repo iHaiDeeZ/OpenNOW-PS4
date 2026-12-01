@@ -26,18 +26,24 @@ public:
  bool video(const std::uint8_t*,std::size_t) noexcept;
  void audio(const std::uint8_t*,std::size_t,std::uint16_t,std::uint8_t,std::uint32_t) noexcept;
  bool draw(ps5::demo::Canvas&,bool redraw=false) noexcept;
- bool hardwareVideo() const noexcept {return settings_.hardware();}
 #ifdef OPENNOW_PS4
+ // The PS4 always presents through the CPU canvas, whatever decodes.
+ bool hardwareVideo() const noexcept {return false;}
  bool ps4Hardware() const noexcept {return ps4Hardware_.load();}
  video::Ps4VideoDecoder::Timing ps4Timing() const noexcept {return ps4Decoder_.timing();}
+ // HEVC on a PS4 Pro, launch time: can Videodec2 open it at this size? Holds the hwdec.try
+ // crash guard around the attempt; false if the last hardware start never came back.
+ static bool ps4HevcUsable(const StreamSettings&) noexcept;
  // Pictures decoded but never converted because a newer one arrived first.
  std::atomic_uint convertSkipped{0};
- std::atomic<std::uint64_t> convertUs{0},convertMaxUs{0},presentUs{0},presentMaxUs{0};std::atomic_uint conversions{0};
+ std::atomic<std::uint64_t> convertUs{0},convertMaxUs{0},presentUs{0},presentMaxUs{0},narrowUs{0};std::atomic_uint conversions{0};
  static constexpr int convertThreads=4;
  // This stream's pictures go to the GPU presenter (ps4_gpu_presenter) instead of CPU conversion.
  bool gpuVideo() const noexcept { return gpuVideo_.load(); }
  // The presenter's counters when this stream started (live-video.status reports this stream's share).
  ps4gpu::Stats gpuBaseline() const noexcept { return gpuBaseline_; }
+#else
+ bool hardwareVideo() const noexcept {return settings_.hardware();}
 #endif
  std::atomic_uint frames{0},dropped{0},videoUnits{0},audioPackets{0},audioErrors{0},audioRecovered{0},audioConcealed{0},audioUnderruns{0},queueDrops{0},corruptFrames{0},recoveryResets{0},idrFrames{0};
  std::atomic_uint presented{0};
@@ -75,6 +81,10 @@ private:
 #endif
 #ifdef OPENNOW_PS4
  video::Ps4VideoDecoder ps4Decoder_;std::atomic_bool ps4Hardware_{false};
+ // HEVC keeps the hwdec.try marker until its first picture (or a clean stop): a crash in the
+ // first decode is caught too. H.264 holds it around open() only.
+ std::atomic_bool hevcMarkHeld_{false};
+ void releaseHevcMark() noexcept;
  // Decode thread -> converter thread: one pending picture, newest wins. The decoder
  // keeps every access unit (H.264 references need them); only display can skip.
  struct Pending { int kind=0; video::Ps4VideoDecoder::Picture picture{}; std::uint64_t epoch=0; };   // kind 1 hardware, 2 FFmpeg frame

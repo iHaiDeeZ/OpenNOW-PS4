@@ -88,6 +88,7 @@ bool publishedSession=false;
 bool publishedStreamFailure=false;
 #ifdef OPENNOW_PS4
 bool publishedUnplayable=false;   // the held session's profile is beyond this PS4 (failure screen)
+bool publishedHevcFallback=false; // this launch asked for HEVC, but the Pro's decoder didn't open: H.264
 // Japan/Asia: Circle confirms. The menus swap Cross and Circle; the game gets the real buttons.
 bool circleConfirms=false;
 bool workerStarted=false;         // false: nothing takes commands (no network module, or no thread)
@@ -230,6 +231,13 @@ bool acceptSettings(const opennow::StreamSettings& settings) noexcept {
 // or more than 60 FPS don't.
 bool playable(const opennow::StreamSettings& s) noexcept {
     return acceptSettings(s)||(opennow::validateSettings(s)==opennow::SettingsError::none&&!s.hardware());
+}
+// HEVC on a Pro: Videodec2 must open it before the cloud is asked for it. If it doesn't (or the last
+// hardware start never came back), this launch streams hardware H.264 instead, and the stream says so.
+bool hevcFallbackFor(opennow::StreamSettings& s) noexcept {
+    if(s.codec()!=opennow::VideoCodec::hevc||opennow::Media::ps4HevcUsable(s))return false;
+    s.mode=opennow::VideoMode::h264Hardware;s.network=opennow::NetworkPolicy::fixed;
+    return true;
 }
 void unplayableMessage(const opennow::StreamSettings& s,char* out,std::size_t size) noexcept {
     char dimensions[32]{},rate[16]{};
@@ -501,7 +509,11 @@ void* worker(void*) {
         if(retained&&result==opennow::RecoveryResult::none){opennow::sessionFile::remove(OPENNOW_SESSION_PATH);retainedProfile={};}
         if(*cloud.session().id) {
             launchSettings=cloud.session().settings;
-            pthread_mutex_lock(&viewMutex);publishedLaunch=launchSettings;pthread_mutex_unlock(&viewMutex);
+            pthread_mutex_lock(&viewMutex);publishedLaunch=launchSettings;
+#ifdef OPENNOW_PS4
+            publishedHevcFallback=false;
+#endif
+            pthread_mutex_unlock(&viewMutex);
         }
     };
     char rejected[128]{};
@@ -579,9 +591,15 @@ void* worker(void*) {
             if(forwardPending) {
                 forwardPending=false;
                 launchSettings=store.defaults;
+#ifdef OPENNOW_PS4
+                const bool hevcFallback=hevcFallbackFor(launchSettings);
+#endif
                 const unsigned audioChannels=opennow::audio::requestedChannels(launchSettings.audio_mode,audioCapacity);
                 pthread_mutex_lock(&viewMutex);
                 publishedCloud.state=CloudState::starting;publishedLaunch=launchSettings;
+#ifdef OPENNOW_PS4
+                publishedHevcFallback=hevcFallback;
+#endif
                 publishedAudio={audioCapacity,audioChannels,0,false};
                 std::snprintf(publishedCloud.message,sizeof(publishedCloud.message),"Looking up forwarded game...");
                 pthread_mutex_unlock(&viewMutex);
@@ -628,8 +646,14 @@ void* worker(void*) {
                 streamFailure[0]=0;rejected[0]=0;
                     resumeAllowed=true;profileSaveFailed=false;
                     launchSettings=*chosen;
+#ifdef OPENNOW_PS4
+                    const bool hevcFallback=hevcFallbackFor(launchSettings);
+#endif
                     pthread_mutex_lock(&viewMutex);
                     publishedCloud.state=CloudState::starting;publishedLaunch=launchSettings;
+#ifdef OPENNOW_PS4
+                    publishedHevcFallback=hevcFallback;
+#endif
                     std::snprintf(publishedCloud.message,sizeof(publishedCloud.message),"Starting cloud session...");
                     pthread_mutex_unlock(&viewMutex);
                     const unsigned audioChannels=opennow::audio::requestedChannels(launchSettings.audio_mode,audioCapacity);
@@ -948,6 +972,7 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     rumbleNotice=publishedRumble;rumbleSession=publishedStreamGeneration;
 #ifdef OPENNOW_PS4
     const bool unplayable=publishedUnplayable;
+    const bool hevcFallback=publishedHevcFallback;
 #endif
     pthread_mutex_unlock(&viewMutex);
 #ifdef OPENNOW_PS4
@@ -1305,11 +1330,16 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     // Decoding = Hardware, but the PS4's decoder didn't open (or the hwdec.try guard skipped it, or it
     // failed mid-stream): FFmpeg decodes instead. Media::start runs inside Stream::start, so this holds
     // from the first published streaming frame. Shown in the overlay and on the connecting screen, and
-    // over the picture for 8 s once video runs in software.
+    // over the picture for 8 s once video runs in software. HEVC has no software decoder: when the Pro's
+    // decoder didn't open at launch, H.264 streams instead (hevcFallback); when it stops mid-stream,
+    // the picture stops and the note says what to change.
     const bool softwareFallback=streaming&&launch.mode==opennow::VideoMode::h264Hardware&&!media.ps4Hardware();
-    const char* streamNote=softwareFallback?"Hardware decoder unavailable \xC2\xB7 decoding in software":nullptr;
+    const bool hevcStopped=streaming&&launch.tenBit()&&!media.ps4Hardware();
+    const char* streamNote=hevcStopped?"HEVC decoder stopped \xC2\xB7 choose H.264 in Settings > Streaming":
+        softwareFallback?(hevcFallback?"HEVC decoder unavailable \xC2\xB7 decoding H.264 in software":"Hardware decoder unavailable \xC2\xB7 decoding in software"):
+        streaming&&hevcFallback?"HEVC decoder unavailable \xC2\xB7 streaming H.264":nullptr;
     static std::uint64_t fallbackSeen=0;
-    if(!softwareFallback)fallbackSeen=0;
+    if(!streamNote)fallbackSeen=0;
     else if(!fallbackSeen&&media.frames.load())fallbackSeen=now;
     const bool noteOverVideo=fallbackSeen&&now-fallbackSeen<8000000;
     const opennow::ui::Overlay overlayModel{keyboard,launcher.active,launcher.speed,inputReady,network.server,streamNote};
