@@ -169,13 +169,22 @@ bool Ps4VideoDecoder::open(Codec codec,unsigned width,unsigned height,unsigned f
  // H.264 has always taken 1 (0 is refused). HEVC: 1 is the path H.264 already runs on
  // (libSceVdecShevc instead of Savc); 0x12384 is the Pro's own one, tried when 1 fails.
  const std::uint32_t avcResources[]={1u,0u},hevcResources[]={1u,neoResource};
+ // Pipeline depth (setPipelineDepth): resource 1 decodes one H.264 picture at a time in ~18 ms at
+ // 1080p (CPU entropy decoding, then GPU compute), so 1080p60 gets depth 2 and Videodec2 overlaps
+ // the next picture with the last. Depth 1 again if it refuses.
+ const unsigned automatic=!hevc&&fps>=50&&std::size_t(width)*height>std::size_t(1280)*720?2u:1u;
+ const unsigned firstDepth=wantedDepth_?(wantedDepth_>3?3u:wantedDepth_):automatic;
+ const unsigned depths[2]={firstDepth,1u};
  rc=-1;
+ for(unsigned attempt=0;attempt<(firstDepth>1?2u:1u)&&!decoder_;++attempt) {
+ depth_=depths[attempt];config.pipelineDepth=depth_;
+ if(attempt){std::snprintf(text,sizeof(text),"HWDEC pipeline depth %u refused (rc=%x): depth 1",firstDepth,rc);note(text);}
  for(std::uint32_t resource:hevc?hevcResources:avcResources) {
   config.resourceType=resource;
   Ps4Vd2DecoderMemory memory{};memory.size=sizeof(memory);
   rc=sceVideodec2QueryDecoderMemoryInfo(&config,&memory);
-  std::snprintf(text,sizeof(text),"HWDEC query %s resource=%x profile=%u level=%u %dx%d dpb=%d rc=%x cpu=%llu gpu=%llu shared=%llu frame=%llu align=%u",
-   hevc?"HEVC":"H264",resource,config.profile,config.maxLevel,config.maxWidth,config.maxHeight,config.maxDpbFrames,rc,
+  std::snprintf(text,sizeof(text),"HWDEC query %s resource=%x depth=%u profile=%u level=%u %dx%d dpb=%d rc=%x cpu=%llu gpu=%llu shared=%llu frame=%llu align=%u",
+   hevc?"HEVC":"H264",resource,depth_,config.profile,config.maxLevel,config.maxWidth,config.maxHeight,config.maxDpbFrames,rc,
    static_cast<unsigned long long>(memory.cpuSize),static_cast<unsigned long long>(memory.gpuSize),static_cast<unsigned long long>(memory.cpuGpuSize),
    static_cast<unsigned long long>(memory.maxFrameSize),memory.frameAlignment);note(text);
   if(rc)continue;
@@ -206,33 +215,47 @@ bool Ps4VideoDecoder::open(Codec codec,unsigned width,unsigned height,unsigned f
   // Output frames are read by the CPU: cached (WB onion), flushed before each read.
   if(!allocate(alignUp(memory.gpuSize,0x4000),wcGarlic,cpuWriteGpuRw,0x4000,gpu_)||
      !allocate(alignUp(memory.cpuGpuSize,0x4000),wbOnion,cpuGpuRw,0x4000,shared_)||
-     !allocate(inputCapacity,wbOnion,cpuGpuRw,0x4000,input_)||
+     !allocate(inputCapacity*inputs(),wbOnion,cpuGpuRw,0x4000,input_)||
      (!picturesExternal_&&!allocate(pictureBytes,wbOnion,cpuGpuRw,frameAlign,pictures_))){
    rc=error_;std::snprintf(text,sizeof(text),"HWDEC direct memory rc=%x",rc);note(text);releaseDecoderMemory();continue;
   }
   memory.gpu=gpu_.address;memory.gpuSize=gpu_.bytes;memory.cpuGpu=shared_.address;memory.cpuGpuSize=shared_.bytes;
   rc=sceVideodec2CreateDecoder(&config,&memory,&decoder_);
-  std::snprintf(text,sizeof(text),"HWDEC create %s resource=%x rc=%x %ux%u (coded %u) level=%u dpb=%u frame=%zu",hevc?"HEVC":"H264",resource,rc,
+  std::snprintf(text,sizeof(text),"HWDEC create %s resource=%x depth=%u rc=%x %ux%u (coded %u) level=%u dpb=%u frame=%zu",hevc?"HEVC":"H264",resource,depth_,rc,
    mode->visible_width,mode->visible_height,mode->coded_height,mode->level,nativeDpbFrames(*mode),frameBytes_);note(text);
   if(!rc&&decoder_){resource_=resource;break;}
   decoder_=nullptr;rc=rc?rc:-1;releaseDecoderMemory();
  }
+ }
  if(!decoder_){close();return fail(rc);}
+ timing_.depth=depth_;
  visibleHeight_=height;
  return reset();
+}
+
+Ps4VideoDecoder::Result Ps4VideoDecoder::offerSlot(unsigned& offered) noexcept {
+ offered=slots;
+ for(unsigned i=0;i<slots;++i)if(pool_[i].load()==Slot::free){offered=i;break;}
+ // Every slot held: by the screen (GPU presentation keeps the picture it shows and the next one)
+ // and inside the decoder. One comes back at the next vblank: wait for it rather than fail.
+ return offered==slots?Result::blocked:Result::none;
 }
 
 Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size_t bytes,std::uint64_t pts,Picture& out) noexcept {
  out={};
  if(!decoder_||!au||!bytes||bytes>inputCapacity){fail(-5);return Result::error;}
  unsigned offered=slots;
- for(unsigned i=0;i<slots;++i)if(pool_[i].load()==Slot::free){offered=i;break;}
- if(offered==slots){fail(-6);return Result::error;}
+ if(offerSlot(offered)==Result::blocked)return Result::blocked;
+ // The unit's own input buffer: pipelined, one no unit still inside the decoder uses.
+ unsigned in=inputs();
+ for(unsigned i=0;i<inputs();++i)if(!inputUsed_[i]){in=i;break;}
+ if(in==inputs()){fail(-10);return Result::error;}
+ auto* at=static_cast<std::uint8_t*>(input_.address)+std::size_t(in)*inputCapacity;
  auto stage=sceKernelGetProcessTime();
- std::memcpy(input_.address,au,bytes);
- flushLines(input_.address,bytes);
+ std::memcpy(at,au,bytes);
+ flushLines(at,bytes);
  timing_.copyUs+=sceKernelGetProcessTime()-stage;
- Ps4Vd2Input input{};input.size=sizeof(input);input.au=input_.address;input.auSize=bytes;input.pts=pts;input.dts=UINT64_MAX;
+ Ps4Vd2Input input{};input.size=sizeof(input);input.au=at;input.auSize=bytes;input.pts=pts;input.dts=UINT64_MAX;
  Ps4Vd2Frame frame{};frame.size=sizeof(frame);frame.buffer=slotAddress(offered);frame.bufferSize=frameBytes_;
  Ps4Vd2Output output{};output.size=sizeof(output);
  stage=sceKernelGetProcessTime();
@@ -242,7 +265,7 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
  {const auto spent=sceKernelGetProcessTime()-stage;timing_.decodeUs+=spent;if(spent>timing_.decodeMaxUs)timing_.decodeMaxUs=spent;}
  bool accepted=frame.accepted,flushed=false;
  // Pipeline depth one: take the picture now instead of one access unit later.
- if(!rc&&!output.error&&!output.valid){
+ if(depth_==1&&!rc&&!output.error&&!output.valid){
   flushed=true;output={};output.size=sizeof(output);
   stage=sceKernelGetProcessTime();
   rc=sceVideodec2Flush(decoder_,&frame,&output);accepted=accepted||frame.accepted;
@@ -252,15 +275,47 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
   const auto unitMs=(sceKernelGetProcessTime()-unitStart)/1000;
   ++timing_.hist[unitMs<4?0:unitMs<8?1:unitMs<12?2:unitMs<16?3:unitMs<24?4:5];
  }
- if(((rc||output.error)&&notes_<6)||(output.valid&&notes_<2)) {
+ if(((rc||output.error)&&notes_<6)||(output.valid&&notes_<2)||(depth_>1&&timing_.units<=3&&notes_<8)) {
   ++notes_;char text[300];
-  std::snprintf(text,sizeof(text),"HWDEC decode rc=%x flush=%d accepted=%u valid=%u error=%u count=%u codec=%x %ux%u pitch=%u pitchBytes=%u format=%x bytes=%llu",
-   rc,flushed,accepted,output.valid,output.error,output.pictureCount,output.codec,output.width,output.height,output.pitch,output.pitchBytes,output.frameFormat,
+  std::snprintf(text,sizeof(text),"HWDEC decode depth=%u rc=%x flush=%d accepted=%u valid=%u error=%u count=%u codec=%x %ux%u pitch=%u pitchBytes=%u format=%x bytes=%llu",
+   depth_,rc,flushed,accepted,output.valid,output.error,output.pictureCount,output.codec,output.width,output.height,output.pitch,output.pitchBytes,output.frameFormat,
    static_cast<unsigned long long>(output.bufferSize));note(text);
  }
  if(accepted)pool_[offered].store(Slot::decoder);
  if(rc||output.error){fail(rc?rc:-7);return Result::error;}
+ if(depth_>1) {
+  // This unit's input stays in use until its picture is out. At most depth_ units are inside
+  // the decoder once Decode returns: an older one still counted made no picture (and is done).
+  inputUsed_[in]=true;fifo_[(fifoHead_+fifoCount_)%maxInputs]=in;++fifoCount_;
+  while(fifoCount_>depth_+(output.valid?1u:0u))retireOldestInput();
+ }
  if(!output.valid)return Result::none;
+ return settle({output.buffer,output.width,output.height,output.pitch,output.pitchBytes,output.frameFormat},out);
+}
+
+// A pipelined decoder keeps its newest picture until the next unit arrives: when none comes,
+// Flush takes it out (one picture a call; none when nothing is left inside).
+Ps4VideoDecoder::Result Ps4VideoDecoder::drain(Picture& out) noexcept {
+ out={};
+ if(!decoder_){fail(-1);return Result::error;}
+ if(!fifoCount_)return Result::none;
+ unsigned offered=slots;
+ if(offerSlot(offered)==Result::blocked)return Result::blocked;
+ Ps4Vd2Frame frame{};frame.size=sizeof(frame);frame.buffer=slotAddress(offered);frame.bufferSize=frameBytes_;
+ Ps4Vd2Output output{};output.size=sizeof(output);
+ const auto stage=sceKernelGetProcessTime();
+ const int rc=sceVideodec2Flush(decoder_,&frame,&output);
+ {const auto spent=sceKernelGetProcessTime()-stage;timing_.flushUs+=spent;++timing_.flushCalls;++timing_.drains;if(spent>timing_.flushMaxUs)timing_.flushMaxUs=spent;}
+ if(frame.accepted)pool_[offered].store(Slot::decoder);
+ if(rc||output.error){
+  if(notes_<8){++notes_;char text[120];std::snprintf(text,sizeof(text),"HWDEC drain rc=%x error=%u",rc,output.error);note(text);}
+  fail(rc?rc:-7);return Result::error;
+ }
+ if(!output.valid){clearInputs();return Result::none;}   // nothing left inside
+ return settle({output.buffer,output.width,output.height,output.pitch,output.pitchBytes,output.frameFormat},out);
+}
+
+Ps4VideoDecoder::Result Ps4VideoDecoder::settle(const Output& output,Picture& out) noexcept {
  unsigned returned=slots;
  for(unsigned i=0;i<slots;++i)if(output.buffer==slotAddress(i)){returned=i;break;}
  const unsigned pitch=output.pitchBytes?output.pitchBytes:output.pitch;   // bytes
@@ -274,8 +329,10 @@ Ps4VideoDecoder::Result Ps4VideoDecoder::decode(const std::uint8_t* au,std::size
   }
   fail(-8);return Result::error;
  }
+ // The oldest unit still counted made this picture: its input buffer is free again.
+ if(depth_>1)retireOldestInput();
  const std::size_t planes=std::size_t(pitch)*output.height*3/2;
- stage=sceKernelGetProcessTime();
+ const auto stage=sceKernelGetProcessTime();
  // Drop stale cached lines from this slot's last CPU read. The GPU doesn't need it: it reads
  // memory, and every submission starts by invalidating the GPU's own caches. HEVC's first
  // pictures are read here to tell 8- from 10-bit output (sampleLayout), so they get it anyway.
@@ -324,7 +381,7 @@ bool Ps4VideoDecoder::reset() noexcept {
  if(!decoder_)return fail(-1);
  const int rc=sceVideodec2Reset(decoder_);
  if(rc){char text[80];std::snprintf(text,sizeof(text),"HWDEC reset rc=%x",rc);note(text);return fail(rc);}
- ++generation_;clearPool();return true;
+ ++generation_;clearPool();clearInputs();return true;
 }
 
 void Ps4VideoDecoder::releaseDecoderMemory() noexcept {
@@ -338,6 +395,6 @@ void Ps4VideoDecoder::close() noexcept {
  if(decoder_){sceVideodec2DeleteDecoder(decoder_);decoder_=nullptr;}
  if(queue_){sceVideodec2ReleaseComputeQueue(queue_);queue_=nullptr;}
  releaseDecoderMemory();release(compute_);
- visibleHeight_=0;++generation_;clearPool();
+ visibleHeight_=0;++generation_;clearPool();clearInputs();depth_=1;
 }
 }

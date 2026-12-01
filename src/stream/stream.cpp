@@ -304,10 +304,11 @@ for(unsigned i=0;i<64;++i)if(!peer_connection_loop(pc_)||failed_)break;
       media_.conversions.load(),static_cast<unsigned long long>(media_.convertUs.load()),static_cast<unsigned long long>(media_.convertMaxUs.load()),static_cast<unsigned long long>(media_.narrowUs.load()),media_.convertSkipped.load(),gpu?0:Media::convertThreads,
       presentUs,presentMaxUs,kbps,
       now>started_?static_cast<unsigned long long>(bytes)*8000ull/(now-started_):0ull);
-     std::fprintf(live,"hw_units=%llu hw_au_avg_bytes=%llu hw_au_max_bytes=%llu hw_decode_hist_ms=<4:%llu,<8:%llu,<12:%llu,<16:%llu,<24:%llu,>=24:%llu\n",
+     std::fprintf(live,"hw_units=%llu hw_au_avg_bytes=%llu hw_au_max_bytes=%llu hw_decode_hist_ms=<4:%llu,<8:%llu,<12:%llu,<16:%llu,<24:%llu,>=24:%llu hw_depth=%llu hw_drains=%llu\n",
       static_cast<unsigned long long>(h.units),static_cast<unsigned long long>(h.units?h.bytes/h.units:0),static_cast<unsigned long long>(h.maxBytes),
       static_cast<unsigned long long>(h.hist[0]),static_cast<unsigned long long>(h.hist[1]),static_cast<unsigned long long>(h.hist[2]),
-      static_cast<unsigned long long>(h.hist[3]),static_cast<unsigned long long>(h.hist[4]),static_cast<unsigned long long>(h.hist[5]));
+      static_cast<unsigned long long>(h.hist[3]),static_cast<unsigned long long>(h.hist[4]),static_cast<unsigned long long>(h.hist[5]),
+      static_cast<unsigned long long>(h.depth),static_cast<unsigned long long>(h.drains));
      std::fprintf(live,"presenter=%s present_frames=%llu present_video_frames=%llu gpu_frames=%llu gpu_frame_us=%llu gpu_frame_max_us=%llu\n",
       gpu?"gpu":"cpu",gpu?static_cast<unsigned long long>(g.frames-base.frames):static_cast<unsigned long long>(media_.presented.load()),
       static_cast<unsigned long long>(g.videoFrames-base.videoFrames),static_cast<unsigned long long>(g.gpuFrames-base.gpuFrames),

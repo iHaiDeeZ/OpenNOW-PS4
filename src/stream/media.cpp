@@ -117,7 +117,7 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  }
 #ifdef OPENNOW_PS4
  // The GPU presenter draws this stream when it runs: pictures go to it as YUV, no RGBA is made.
- gpuVideo_=ps4gpu::active();gpuBaseline_=ps4gpu::stats();
+ gpuVideo_=ps4gpu::active();gpuBaseline_=ps4gpu::stats();ps4gpu::resetMaxima();
  pthread_mutex_lock(&frameLock_);gpuReady_=gpuShown_=GpuPicture{};pthread_mutex_unlock(&frameLock_);
  bool framesReady=true;
  // Allocated once and kept: the screen thread copies a picture without holding a lock, so
@@ -504,6 +504,9 @@ void* Media::decode(void* context) {
  // Above the converter and the UI's bulk work, below the network thread.
  raisePriority(520);(void)colourKey;
  video::HevcHeaders spsSeen;unsigned spsLogs=0,hevcFailures=0;
+ // When the last access unit went to Videodec2: a pipelined decoder (depth 2) is drained when
+ // nothing follows for a frame and a half.
+ std::uint64_t lastPs4Input=0;
 #endif
 #ifdef OPENNOW_GPU
  video::HevcHeaders headers;unsigned headerLogs=0;
@@ -543,10 +546,44 @@ void* Media::decode(void* context) {
     continue;
    }
 #endif
+#ifdef OPENNOW_PS4
+   if(self.ps4Hardware_.load()&&self.ps4Decoder_.inFlight()&&self.recovery_.current(decoderEpoch)){
+    const auto grace=std::max(20000u,1500000u/unsigned(self.settings_.fps>0?self.settings_.fps:60));
+    if(sceKernelGetProcessTime()-lastPs4Input>=grace){drainNow=true;break;}
+    timespec until{};
+    if(clock_gettime(CLOCK_REALTIME,&until)){pthread_mutex_unlock(&self.lock_);sceKernelUsleep(5000);pthread_mutex_lock(&self.lock_);continue;}
+    until.tv_nsec+=5000000;
+    if(until.tv_nsec>=1000000000){++until.tv_sec;until.tv_nsec-=1000000000;}
+    const int waited=pthread_cond_timedwait(&self.wake_,&self.lock_,&until);
+    if(waited&&waited!=ETIMEDOUT){pthread_mutex_unlock(&self.lock_);sceKernelUsleep(5000);pthread_mutex_lock(&self.lock_);}
+    continue;
+   }
+#endif
    pthread_cond_wait(&self.wake_,&self.lock_);
   }
   if(!self.running_){pthread_mutex_unlock(&self.lock_);break;}
   const auto packetEpoch=self.recovery_.epoch();
+#ifdef OPENNOW_PS4
+  if(drainNow){
+   // No access unit for a frame and a half: take the pipelined pictures out (the newest shows).
+   pthread_mutex_unlock(&self.lock_);
+   while(self.running_&&self.ps4Hardware_.load()&&self.ps4Decoder_.inFlight()){
+    video::Ps4VideoDecoder::Picture picture;const auto result=self.ps4Decoder_.drain(picture);
+    if(result==video::Ps4VideoDecoder::Result::blocked){sceKernelUsleep(1000);continue;}
+    if(result==video::Ps4VideoDecoder::Result::picture){
+     ++self.frames;self.decodeError=0;self.decodedWidth=static_cast<int>(picture.width);self.decodedHeight=static_cast<int>(picture.height);
+     self.handOff(1,&picture,nullptr,packetEpoch);continue;
+    }
+    if(result==video::Ps4VideoDecoder::Result::error){
+     char note[120];std::snprintf(note,sizeof(note),"HWDEC drain failed (error %x); switching to software decoding",self.ps4Decoder_.error());opennow_media_note(note);
+     self.drainConversion();self.ps4Decoder_.close();self.ps4Hardware_=false;decoderEpoch=UINT64_MAX;self.requireKeyframe();
+    }
+    break;   // none: nothing left inside
+   }
+   lastPs4Input=sceKernelGetProcessTime();
+   continue;
+  }
+#endif
 #ifdef OPENNOW_GPU
   if(drainNow){
    pthread_mutex_unlock(&self.lock_);bool recovered=true;
@@ -618,8 +655,18 @@ void* Media::decode(void* context) {
    if(keyframe)++self.idrFrames;
    video::Ps4VideoDecoder::Picture picture;
    const auto hardwareStart=sceKernelGetProcessTime();
-   const auto result=self.ps4Decoder_.decode(data,size,unit.received,picture);
+   auto result=self.ps4Decoder_.decode(data,size,unit.received,picture);
+   // Every picture slot held (the screen keeps two, the decoder its own): one comes back at the
+   // next vblank. Half a second without one means they leaked: start over from a keyframe.
+   for(unsigned waits=0;result==video::Ps4VideoDecoder::Result::blocked&&self.running_&&waits<500;++waits) {
+    sceKernelUsleep(1000);result=self.ps4Decoder_.decode(data,size,unit.received,picture);
+   }
+   lastPs4Input=sceKernelGetProcessTime();
    {const auto spent=sceKernelGetProcessTime()-hardwareStart;++self.decodeCalls;self.decodeUs+=spent;if(spent>self.decodeMaxUs.load())self.decodeMaxUs=spent;}
+   if(result==video::Ps4VideoDecoder::Result::blocked) {
+    if(self.running_){opennow_media_note("HWDEC no free picture slot for 500 ms; starting again from a keyframe");self.requireKeyframe();}
+    continue;
+   }
    if(result==video::Ps4VideoDecoder::Result::error&&hevcStream){
     // No software HEVC to fall back to: start again from the next keyframe (the epoch change
     // resets the decoder), and stop after a run of failures with no picture between them.

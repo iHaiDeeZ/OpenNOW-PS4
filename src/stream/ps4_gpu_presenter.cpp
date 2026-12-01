@@ -457,6 +457,7 @@ bool present() noexcept {
  return true;
 }
 
+void resetMaxima() noexcept {cpuMaxUs=0;gpuMaxUs=0;}
 Stats stats() noexcept {
  Stats out;
  out.frames=frameCount.load();out.cpuUs=cpuUs.load();out.cpuMaxUs=cpuMaxUs.load();

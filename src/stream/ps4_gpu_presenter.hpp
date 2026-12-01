@@ -80,4 +80,6 @@ struct Stats {
  std::uint64_t videoFrames=0;                       // frames that drew a picture
 };
 Stats stats() noexcept;
+// The maxima start again (Media::start: each stream's own; the sums are taken as differences).
+void resetMaxima() noexcept;
 }
