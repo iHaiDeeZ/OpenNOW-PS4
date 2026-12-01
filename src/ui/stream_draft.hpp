@@ -33,14 +33,14 @@ inline StreamSettings stepController(StreamSettings s,ControllerRow row,int dire
 
 #ifdef OPENNOW_PS4
 // The PS4 plays up to 1920×1080 either way: 60 FPS in hardware (H.264, and HEVC on a Pro), and in
-// software (H.264) as many frames as the Jaguar decodes at that size (ps4SoftwarePixelRate: 30 at
-// 1080p, 60 at 720p). Same limits as gpu::settingsAvailable, so the steppers never reach a draft that
-// can't be saved.
+// software (H.264) as many frames as the Jaguar decodes at that size (ps4SoftwarePixelRate(): 30 at
+// 1080p and 60 at 720p when the CPU draws the screen; 60 at 1080p, as a test, when the GPU does).
+// Same limits as gpu::settingsAvailable, so the steppers never reach a draft that can't be saved.
 inline int maxWidth(const StreamSettings&) noexcept {return 1920;}
 inline int maxHeight(const StreamSettings&) noexcept {return 1080;}
 inline int maxFps(const StreamSettings& s) noexcept {
     if(s.hardware())return 60;
-    return static_cast<int>(std::clamp<long long>(ps4SoftwarePixelRate/(static_cast<long long>(std::max(s.width,2))*std::max(s.height,2)),30,60));
+    return static_cast<int>(std::clamp<long long>(ps4SoftwarePixelRate()/(static_cast<long long>(std::max(s.width,2))*std::max(s.height,2)),30,60));
 }
 #else
 inline int maxWidth(const StreamSettings& s) noexcept {return s.hardware()?3840:1920;}
@@ -51,7 +51,7 @@ inline int maxFps(const StreamSettings& s) noexcept {return s.hardware()?120:60;
 inline bool sizeFits(const StreamSettings& s,int width,int height) noexcept {
     if(width>maxWidth(s)||height>maxHeight(s))return false;
 #ifdef OPENNOW_PS4
-    if(!s.hardware()&&static_cast<long long>(width)*height*s.fps>ps4SoftwarePixelRate)return false;
+    if(!s.hardware()&&static_cast<long long>(width)*height*s.fps>ps4SoftwarePixelRate())return false;
 #endif
     return true;
 }

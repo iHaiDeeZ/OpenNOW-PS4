@@ -91,6 +91,7 @@ struct State {
 State s;
 bool poolReady=false;               // the pool (and canvas) exists: never freed while the app runs
 std::atomic_bool running{false},statistics{true};
+std::atomic_bool attempted{false};  // start() ran (successfully or not)
 char statusLine[120]="CPU \xC2\xB7 GPU drawing not started";
 std::atomic<std::uint64_t> frameCount{0},cpuUs{0},cpuMaxUs{0},gpuFrames{0},gpuUs{0},gpuMaxUs{0},videoFrames{0};
 
@@ -336,6 +337,7 @@ bool statisticsOn() noexcept {return statistics.load();}
 bool start() noexcept {
  if(running.load())return true;
  if(s.device!=VK_NULL_HANDLE)return false;   // one attempt per run
+ attempted=true;
  if(!wanted()){setStatus("CPU \xC2\xB7 GPU drawing is off in Settings");note("GPU presenter off (Settings)");return false;}
  // NEO mode hands the app the Pro's own GPU, which the kit's RADV doesn't describe (it knows Liverpool).
  if(sceKernelIsNeoMode()==1){setStatus("CPU \xC2\xB7 PS4 Pro in NEO mode");note("GPU presenter off: NEO mode");return false;}
@@ -458,6 +460,18 @@ bool present() noexcept {
 }
 
 void resetMaxima() noexcept {cpuMaxUs=0;gpuMaxUs=0;}
+}
+namespace opennow {
+// Software 1080p60 is offered while the GPU draws the screen (stream_settings.hpp). Before
+// demo::run starts the presenter (settings load early): whether it will try.
+bool ps4GpuPresentation() noexcept {
+ if(ps4gpu::active())return true;
+ if(ps4gpu::attempted.load())return false;   // it didn't start, or stopped after a failure
+ static const bool expected=ps4gpu::wanted()&&sceKernelIsNeoMode()!=1;
+ return expected;
+}
+}
+namespace opennow::ps4gpu {
 Stats stats() noexcept {
  Stats out;
  out.frames=frameCount.load();out.cpuUs=cpuUs.load();out.cpuMaxUs=cpuMaxUs.load();
