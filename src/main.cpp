@@ -554,7 +554,8 @@ void* worker(void*) {
             stream.stop();
 #endif
             streamAttempted=false;
-            if(cloud.stop(login.cloudToken(),id)){opennow::sessionFile::remove(OPENNOW_SESSION_PATH);retainedProfile={};profileSaveFailed=false;
+            // End session, asked for: also the session a launch conflict found (another device's).
+            if(cloud.stop(login.cloudToken(),id,true)){opennow::sessionFile::remove(OPENNOW_SESSION_PATH);retainedProfile={};profileSaveFailed=false;
 #ifdef OPENNOW_PS4
                 // Ended on purpose: back to the games, not to "the connection dropped".
                 if(unplayable){streamFailure[0]=0;unplayable=false;}

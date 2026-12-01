@@ -877,8 +877,8 @@ void Cloud::tick(const char* jwt,const char* device,std::uint64_t now) noexcept 
     if(transient&&++pollFailures_<3){nextPoll_=now+1;return;}
     pollFailures_=0;parseSession(r);
 }
-bool Cloud::stop(const char* jwt,const char* device) noexcept {
-    const bool remoteOnly=!*session_.id&&remoteCount_==1&&*remote_.id;
+bool Cloud::stop(const char* jwt,const char* device,bool endOther) noexcept {
+    const bool remoteOnly=endOther&&!*session_.id&&remoteCount_==1&&*remote_.id;
     if(!*session_.id&&!remoteOnly&&recoveryBlocked_){failLaunch("Could not find the cloud session to end. Retry, or end it on another device");return false;}
     if(*session_.id||remoteOnly){
         char url[768];

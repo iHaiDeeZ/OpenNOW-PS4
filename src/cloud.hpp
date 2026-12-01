@@ -52,7 +52,10 @@ public:
     void dismissLaunchError() noexcept;
     RecoveryResult recover(const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2,const Session* retained=nullptr,bool allowRetainedResume=true,const Game* requested=nullptr) noexcept;
     void tick(const char* jwt,const char* device,std::uint64_t now) noexcept;
-    bool stop(const char* jwt,const char* device) noexcept;
+    // Ends this app's cloud session. endOther: also a session found but not adopted (another
+    // device's, from a launch conflict or recovery): only when the user asked (End session), never
+    // on quit, sign-out or a tile escape.
+    bool stop(const char* jwt,const char* device,bool endOther=false) noexcept;
     void reset() noexcept;
     bool selectRegion(const char* name) noexcept;
     // "Free", "Performance", "Ultimate"...; empty when unknown. Needs a connected catalog.

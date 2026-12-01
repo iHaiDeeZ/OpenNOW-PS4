@@ -111,6 +111,8 @@ int main() {
         assert(!std::strcmp(cloud.view().message,"A cloud session is already active. Resume or stop it before launching another game")&&!*cloud.session().id);
         cloud.tick("jwt","device",20);
         assert(cloud.recoveryRequired()&&!cloud.stop("jwt","device")&&!mock.deletes&&!mock.lists&&mock.posts==1);
+        // End session (asked for) ends the conflicting session the reply named, with one DELETE.
+        assert(cloud.stop("jwt","device",true)&&mock.deletes==1&&!mock.lists&&mock.posts==1&&!cloud.recoveryRequired());
     }
     std::puts("forward launch tests passed");
 }

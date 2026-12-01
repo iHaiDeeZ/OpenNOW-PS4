@@ -38,6 +38,8 @@ const char* existingSeat=R"({"sessionId":"fixture-existing","status":2,"sessionR
 std::int64_t native(std::int64_t value) {return value<0?static_cast<std::int32_t>(0x80020000U|errno):value;}
 }
 extern "C" {
+// cloud.cpp's network log (src/platform/network_diagnostics.c on the console).
+void opennow_network_note(const char*) {}
 int sceKernelOpen(const char* path,int flags,unsigned mode) {std::string mapped;return static_cast<int>(native(::open(mapPath(path,mapped),flags,mode)));}
 std::int64_t sceKernelRead(int fd,void* data,std::size_t size) {return native(::read(fd,data,size));}
 std::int64_t sceKernelWrite(int fd,const void* data,std::size_t size) {return native(::write(fd,data,size));}
@@ -161,6 +163,8 @@ Response Http::request(void*,const char* method,const char* url,const char* body
     }
     assert(bearer&&!std::strcmp(bearer,"fixture-cloud")&&device&&std::strlen(device)==36);
     assert(std::strcmp(method,"PUT")&&"Forwarder escape must not resume another cloud game");
+    // The account's tier for the screen corner (Cloud::membership, PS4 v00.13).
+    if(!std::strcmp(method,"GET")&&std::strstr(url,"https://mes.geforcenow.com/v4/subscriptions?"))return reply(R"({"membershipTier":"PRIORITY"})");
     if(std::strstr(url,"serverInfo")){
         if(scenario==9&&escaped)++recoveryInfos;
         if(scenario==10&&!std::strcmp(url,"https://east.geforcenow.com/v2/serverInfo"))manualRegionChecked=true;
