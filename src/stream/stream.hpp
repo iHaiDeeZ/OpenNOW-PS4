@@ -54,6 +54,9 @@ private:
  std::string candidateMid_;int candidateMLine_=0;
  std::uint64_t nextHeartbeat_=0,started_=0,lastInput_=0,nextChannelAttempt_=0;
  std::uint64_t statusAt_=0;unsigned statusBytes_=0;
+ // USB keyboard keys currently held in the game, released on cancel and at the end.
+ KeyStroke rawHeld_[32]{};unsigned rawHeldCount_=0;
+ bool releaseRawKeys(std::uint64_t now);
  unsigned channelRequests_=0;
  bool handshakeReceived_=false;
  std::uint64_t handshakeAt_=0;

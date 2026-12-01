@@ -46,7 +46,7 @@ constexpr ModifierKey modifierKeys[]={{modifierShift,0xa0,0x2a},{modifierCtrl,0x
 bool Stream::start(const Session& s,const char* device) {
  if(validateSettings(s.settings)!=SettingsError::none){stop();fail("Invalid stream settings");return false;}
  if((s.audioChannels!=2&&s.audioChannels!=6&&s.audioChannels!=8)||audio::requestedChannels(s.settings.audio_mode,s.audioChannels)!=s.audioChannels){stop();fail("Invalid audio channel request");return false;}
- stop();opennow_media_note("START " OPENNOW_VERSION);entropyFailed=false;session_=s;settings_=s.settings;name_=std::string("opennow-")+device;peerId_=ack_=0;remoteId_=1;answerSent_=inputReady_=false;nextHeartbeat_=started_=lastInput_=0;statusAt_=0;statusBytes_=0;keyHeld_=false;mouseHeld_=0;keyUpAt_=nextKeyAt_=0;keyframeRequested_=0;candidates_.clear();lastVideoLoss_=0;
+ stop();opennow_media_note("START " OPENNOW_VERSION);entropyFailed=false;session_=s;settings_=s.settings;name_=std::string("opennow-")+device;peerId_=ack_=0;remoteId_=1;answerSent_=inputReady_=false;nextHeartbeat_=started_=lastInput_=0;statusAt_=0;statusBytes_=0;keyHeld_=false;mouseHeld_=0;rawHeldCount_=0;keyUpAt_=nextKeyAt_=0;keyframeRequested_=0;candidates_.clear();lastVideoLoss_=0;
  qos_={};nextQos_=0;protocol_=2;channelRequests_=0;nextChannelAttempt_=0;handshakeReceived_=false;handshakeAt_=0;
  decodedFrames_=presentedFrames_=0;lastDecodedAt_=recoveryRequestedAt_=0;videoSeen_=false;sessionTimer_={};serverTermination_={};rumble_.reset();
  capture_.arm(OPENNOW_STORAGE_ROOT,settings_.codec()==VideoCodec::hevc,sceKernelGetProcessTime());
@@ -85,7 +85,7 @@ void Stream::release() {
  capture_.close();
  if(pc_){
   const auto at=std::max<std::uint64_t>(lastInput_,sceKernelGetProcessTime())+20000;
-  if(inputReady_){releaseKey(at);for(std::uint8_t b=1;b<=5;++b)if(mouseHeld_&(1U<<b))sendInput(wire::mouseButton(false,b,protocol_,inputTime(at)));}
+  if(inputReady_){releaseKey(at);releaseRawKeys(at);for(std::uint8_t b=1;b<=5;++b)if(mouseHeld_&(1U<<b))sendInput(wire::mouseButton(false,b,protocol_,inputTime(at)));}
   mouseHeld_=0;if(inputReady_)sendInput(wire::gamepad({},protocol_,inputTime(at)),false,false);peer_connection_close(pc_);peer_connection_destroy(pc_);pc_=nullptr;}
  if(ws_){ws_->disconnect();delete ws_;ws_=nullptr;}
  if(runtimeReady_){peer_deinit();runtimeReady_=false;}
@@ -339,6 +339,14 @@ bool Stream::releaseKey(std::uint64_t now){
  }
  return true;
 }
+bool Stream::releaseRawKeys(std::uint64_t now){
+ while(rawHeldCount_){
+  const auto& k=rawHeld_[rawHeldCount_-1];
+  if(!sendInput(wire::key(false,k.vk,k.scan,0,protocol_,inputTime(now))))return false;
+  --rawHeldCount_;
+ }
+ return true;
+}
 void Stream::events(InputQueue& queue,std::uint64_t now){
  if(!inputReady_||!pc_){queue.cancel();return;}
  for(;;){
@@ -350,6 +358,7 @@ void Stream::events(InputQueue& queue,std::uint64_t now){
    if(held)nextKeyAt_=now+32000;
    releasingKey_=false;
    if(releasingInputs_){
+    if(!releaseRawKeys(now))return;
     for(std::uint8_t b=1;b<=5;++b)if(mouseHeld_&(1U<<b)){
      if(!sendInput(wire::mouseButton(false,b,protocol_,inputTime(now))))return;
      mouseHeld_&=static_cast<std::uint8_t>(~(1U<<b));
@@ -368,6 +377,16 @@ void Stream::events(InputQueue& queue,std::uint64_t now){
    while(e.dx||e.dy){const int x=std::clamp(e.dx,-32768,32767),y=std::clamp(e.dy,-32768,32767);if(!sendInput(wire::mouseMove(static_cast<std::int16_t>(x),static_cast<std::int16_t>(y),protocol_,inputTime(now),settings_.mouse_sensitivity),true))return;e.dx-=x;e.dy-=y;}
   } else if(e.kind==InputEvent::Kind::wheel){
    if(!sendInput(wire::mouseWheel(static_cast<std::int16_t>(e.dx),static_cast<std::int16_t>(e.dy),protocol_,inputTime(now))))return;
+  } else if(e.kind==InputEvent::Kind::rawKey){
+   unsigned at=rawHeldCount_;
+   for(unsigned i=0;i<rawHeldCount_;++i)if(rawHeld_[i].vk==e.key.vk&&rawHeld_[i].scan==e.key.scan){at=i;break;}
+   const bool held=at<rawHeldCount_;
+   if(e.down!=held) {
+    if(e.down&&rawHeldCount_==32){pendingInputValid_=false;continue;}
+    if(!sendInput(wire::key(e.down,e.key.vk,e.key.scan,e.key.modifiers,protocol_,inputTime(now))))return;
+    if(e.down)rawHeld_[rawHeldCount_++]=e.key;
+    else rawHeld_[at]=rawHeld_[--rawHeldCount_];
+   }
   } else if(e.kind==InputEvent::Kind::button){
    if(e.button>=1&&e.button<=5){
     const unsigned bit=1U<<e.button;

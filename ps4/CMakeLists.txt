@@ -39,7 +39,7 @@ target_compile_definitions(opennow_peer PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1 DISA
 target_include_directories(opennow_peer PRIVATE ${OPENNOW_DEPS}/include ${OPENNOW_ROOT}/vendor/libpeer/src
                            ${OPENNOW_ROOT}/src/vendor)
 
-set(OPENNOW_VERSION "00.31" CACHE STRING "App version")
+set(OPENNOW_VERSION "00.32" CACHE STRING "App version")
 add_executable(opennow ${OPENNOW_SOURCES})
 # OPENNOW_PS4_VERSION: the About page and the media log show the package's version (src/version.hpp).
 target_compile_definitions(opennow PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1 "OPENNOW_PS4_VERSION=\"${OPENNOW_VERSION}\"")
@@ -55,7 +55,7 @@ target_link_libraries(opennow PRIVATE opennow_peer
     ${PS4_SYSROOT}/lib/libcurl.a ${PS4_SYSROOT}/lib/libssl.a ${PS4_SYSROOT}/lib/libcrypto.a
     ${PS4_SYSROOT}/lib/libavcodec.a ${PS4_SYSROOT}/lib/libswscale.a ${PS4_SYSROOT}/lib/libavutil.a
     ${PS4_SYSROOT}/lib/libz.a
-    -lSceVideoOut -lSceAudioOut -lScePad -lSceUserService -lSceSystemService -lSceNet -lSceVideodec2)
+    -lSceVideoOut -lSceAudioOut -lScePad -lSceUserService -lSceSystemService -lSceNet -lSceVideodec2 -lSceKeyboard -lSceMouse -lSceImeDialog)
 ps4_kit_app(opennow)
 # The kit wraps statvfs/fstatvfs but (unlike openat & co.) doesn't force the C library's statvfs.lo in,
 # so a reference to __real_fstatvfs stayed an import and create-fself refused the eboot ("missing module

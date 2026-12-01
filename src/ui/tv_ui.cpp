@@ -1743,8 +1743,13 @@ void searchScreen(Canvas& c, const Model& m) {
     }
     label(c,Face::semibold,17,x+40,y+h-36,"Searches the full NVIDIA catalog by title. Results open in Store.",muted);
     const Hint left[]={{Glyph::circle,"Cancel"},{Glyph::square,"Backspace"},{Glyph::triangle,"Clear"}};
+#ifdef OPENNOW_PS4
+    const Hint right[]={{Glyph::r1,"PS4 keyboard"},{Glyph::cross,"Type"},{Glyph::options,"Search",Glyph::none,nullptr,*s.text?mint:face}};
+    chrome(c,m,"Search",false,left,3,right,3);
+#else
     const Hint right[]={{Glyph::cross,"Type"},{Glyph::options,"Search",Glyph::none,nullptr,*s.text?mint:face}};
     chrome(c,m,"Search",false,left,3,right,2);
+#endif
 }
 
 void gameHeader(Canvas& c, const Game& game) {
@@ -1947,9 +1952,15 @@ void streamKeyboard(Canvas& c, const Model& m) {
     label(c,Face::semibold,17,120,930,m.inputReady?"The picture returns when you close the keyboard. Your game and audio keep running.":
         "Key presses are ignored until the game\xE2\x80\x99s input channel opens. The picture returns when you close the keyboard.",muted);
     const Hint left[]={{Glyph::circle,"Back to game"}};
+#ifdef OPENNOW_PS4
+    const Hint right[]={{Glyph::r1,"PS4 keyboard"},{Glyph::l1,"Shift"},{Glyph::square,"Backspace"},{Glyph::triangle,"Space"},{Glyph::cross,"Press key"}};
+    hintRow(c,left,1,120);
+    hintRow(c,right,5,1800-hintRowWidth(right,5));
+#else
     const Hint right[]={{Glyph::l1,"Shift"},{Glyph::square,"Backspace"},{Glyph::triangle,"Space"},{Glyph::cross,"Press key"}};
     hintRow(c,left,1,120);
     hintRow(c,right,4,1800-hintRowWidth(right,4));
+#endif
 }
 }
 
@@ -1991,8 +2002,13 @@ void renderOverlay(Canvas& c, const Overlay& o) noexcept {
     modifierText(k,state,sizeof(state));
     if(*state)labelRight(c,Face::mono,14,x+w-32,py+38,state,mint,0.12f);
     keyGrid(c,k,o.inputReady,x+28,py+70,w-44,62,72);
+#ifdef OPENNOW_PS4
+    const Hint l[]={{Glyph::cross,"Press key"},{Glyph::square,"Backspace"},{Glyph::triangle,"Space"},{Glyph::l1,"Shift"},{Glyph::r1,"PS4 keyboard"},{Glyph::circle,o.launcher?"Back to mouse":"Close"}};
+    hintRow(c,l,6,x+32,py+ph-36);
+#else
     const Hint l[]={{Glyph::cross,"Press key"},{Glyph::square,"Backspace"},{Glyph::triangle,"Space"},{Glyph::l1,"Shift"},{Glyph::circle,o.launcher?"Back to mouse":"Close"}};
     hintRow(c,l,5,x+32,py+ph-36);
+#endif
 }
 
 void renderStreamNote(Canvas& c, const char* text) noexcept {

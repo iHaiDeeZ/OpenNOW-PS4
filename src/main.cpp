@@ -14,6 +14,10 @@
 #endif
 #include "catalog_search.hpp"
 #include "input/input_queue.hpp"
+#ifdef OPENNOW_PS4
+#include "platform/ps4/ps4_hid.hpp"
+#include <string>
+#endif
 #include "input/stream_keyboard.hpp"
 #include "input/touch_mouse.hpp"
 #include "input/launcher_mouse.hpp"
@@ -135,6 +139,22 @@ std::atomic_bool tileCancel{false};
 std::atomic_bool tileRunning{false};
 bool confirmSignOut=false;
 opennow::StreamSettings draft{};
+#ifdef OPENNOW_PS4
+enum class ImeTarget { none, search, game };
+ImeTarget imeTarget=ImeTarget::none;
+std::string pendingTyping;     // PS4 keyboard text, sent to the game as key taps as the queue allows
+// A character as a tap on the on-screen keyboard's US layout (false: no such key).
+bool typedStroke(char ch,opennow::KeyStroke& stroke) noexcept {
+    using K=opennow::StreamKeyboard;
+    if(ch==' '){const auto& k=K::keys[K::spaceKey];stroke={k.vk,k.scan,0};return true;}
+    for(const auto& k:K::keys) {
+        if(k.action!=K::Action::type||!k.vk)continue;
+        if(k.label[0]==ch&&!k.label[1]){stroke={k.vk,k.scan,0};return true;}
+        if(k.shifted[0]==ch&&!k.shifted[1]){stroke={k.vk,k.scan,opennow::modifierShift};return true;}
+    }
+    return false;
+}
+#endif
 #ifdef OPENNOW_PS4
 // Settings apply as soon as they change: the screen thread hands a valid draft to the worker,
 // which saves it and publishes it as the new default. Guarded by viewMutex.
@@ -835,6 +855,9 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     if (pad<0) {
         int user=-1;
         if (sceUserServiceGetInitialUser(&user)==0) pad=scePadOpen(user,0,0,nullptr);
+#ifdef OPENNOW_PS4
+        if(user>=0)opennow::ps4hid::open(user);
+#endif
     }
     PS5_PadData data{};
     unsigned pressed=0;
@@ -912,6 +935,48 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     const bool unplayable=publishedUnplayable;
 #endif
     pthread_mutex_unlock(&viewMutex);
+#ifdef OPENNOW_PS4
+    // USB keyboard and mouse, and the PS4 keyboard dialog (which owns the controller while open).
+    opennow::ps4hid::KeyEvent keyEvents[48];
+    const unsigned keyCount=opennow::ps4hid::keys(keyEvents,48);
+    const auto mouseFrame=opennow::ps4hid::mouse();
+    {
+        char imeText[160];
+        const auto ime=opennow::ps4hid::imePoll(imeText,sizeof(imeText));
+        if(ime==opennow::ps4hid::Ime::done&&imeTarget==ImeTarget::search&&searchInput.open) {
+            std::snprintf(searchInput.text,sizeof(searchInput.text),"%s",imeText);
+            if(*searchInput.text)pressed|=PS5_PAD_BUTTON_OPTIONS;   // the dialog's Search key runs it
+        }
+        if(ime==opennow::ps4hid::Ime::done&&imeTarget==ImeTarget::game)pendingTyping+=imeText;
+        if(ime==opennow::ps4hid::Ime::done||ime==opennow::ps4hid::Ime::cancelled)imeTarget=ImeTarget::none;
+    }
+    const bool imeBusy=opennow::ps4hid::imeActive();
+    if(imeBusy){pressed=0;endCombo=false;}
+    if(!streaming&&!imeBusy)for(unsigned i=0;i<keyCount;++i) {
+        const auto& k=keyEvents[i];
+        if(!k.down)continue;
+        if(searchInput.open) {
+            // Type straight into the search field.
+            const auto length=std::strlen(searchInput.text);
+            if(k.hid==0x2a)searchInput.erase();
+            else if(k.hid==0x28||k.hid==0x58)pressed|=PS5_PAD_BUTTON_OPTIONS;
+            else if(k.hid==0x29)pressed|=PS5_PAD_BUTTON_CIRCLE;
+            else if(k.ch&&length+1<sizeof(searchInput.text)){searchInput.text[length]=(k.ch>='a'&&k.ch<='z')?static_cast<char>(k.ch-32):k.ch;searchInput.text[length+1]=0;}
+            continue;
+        }
+        // Menus: arrows move, Enter confirms, Esc/Backspace go back, Tab and Shift+Tab switch tabs.
+        switch(k.hid) {
+        case 0x52: pressed|=PS5_PAD_BUTTON_UP;break;
+        case 0x51: pressed|=PS5_PAD_BUTTON_DOWN;break;
+        case 0x50: pressed|=PS5_PAD_BUTTON_LEFT;break;
+        case 0x4f: pressed|=PS5_PAD_BUTTON_RIGHT;break;
+        case 0x28: case 0x58: case 0x2c: pressed|=PS5_PAD_BUTTON_CROSS;break;
+        case 0x29: case 0x2a: pressed|=PS5_PAD_BUTTON_CIRCLE;break;
+        case 0x2b: pressed|=(opennow::ps4hid::modifiers()&opennow::modifierShift)?PS5_PAD_BUTTON_L1:PS5_PAD_BUTTON_R1;break;
+        default: break;
+        }
+    }
+#endif
     if(v.state!=State::authenticated||streaming||sessionOwned)regionPending=false;
     if(regionPending&&(network.selectionRequest==regionSequence||cancelledRegion==regionSequence))regionPending=false;
     if(regionPending) {
@@ -952,6 +1017,9 @@ bool draw(ps5::demo::Canvas& c) noexcept {
         if(inputReady&&(pressed&PS5_PAD_BUTTON_SQUARE))keyboard.press(opennow::StreamKeyboard::backspaceKey,inputQueue);
         if(inputReady&&(pressed&PS5_PAD_BUTTON_TRIANGLE))keyboard.press(opennow::StreamKeyboard::spaceKey,inputQueue);
         if(pressed&PS5_PAD_BUTTON_L1)keyboard.shift=!keyboard.shift;
+#ifdef OPENNOW_PS4
+        if(inputReady&&(pressed&PS5_PAD_BUTTON_R1)&&opennow::ps4hid::imeOpen(u"Type in the game",nullptr,false))imeTarget=ImeTarget::game;
+#endif
         if(pressed&PS5_PAD_BUTTON_CIRCLE)keyboard.hide();
         pressed&=PS5_PAD_BUTTON_TOUCH_PAD;
     } else if(streaming&&options&&(pressed&PS5_PAD_BUTTON_SQUARE)) {
@@ -966,7 +1034,11 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     backHeld=backHeld&&streaming&&!keyboard.open&&(data.buttons&PS5_PAD_BUTTON_SQUARE);
     PS5_PadData gamePad=data;
     gamePad.buttons=(data.buttons&~(PS5_PAD_BUTTON_TOUCH_PAD|suppressed))|(backHeld?PS5_PAD_BUTTON_TOUCH_PAD:0);
+#ifdef OPENNOW_PS4
+    if(keyboard.open||imeBusy) {
+#else
     if(keyboard.open) {
+#endif
         gamePad=PS5_PadData{};gamePad.connected=data.connected;
         gamePad.leftStick={128,128};gamePad.rightStick={128,128};
     }
@@ -985,6 +1057,24 @@ bool draw(ps5::demo::Canvas& c) noexcept {
         if(scePadSetVibration(pad,&motors)>=0)previousMotors=motors;
     }
     const bool pointerInput=streaming&&inputReady&&!keyboard.open;
+#ifdef OPENNOW_PS4
+    if(streaming&&inputReady&&!imeBusy) {
+        const auto mods=opennow::ps4hid::modifiers();
+        for(unsigned i=0;i<keyCount;++i)inputQueue.rawKey({keyEvents[i].vk,keyEvents[i].scan,mods},keyEvents[i].down);
+        if(mouseFrame.dx||mouseFrame.dy)inputQueue.move(mouseFrame.dx,mouseFrame.dy);
+        if(mouseFrame.wheel)inputQueue.wheel(0,mouseFrame.wheel*120);
+        for(std::uint8_t b=1;b<=5;++b) {
+            if(mouseFrame.pressed&(1U<<b))inputQueue.button(b,true);
+            if(mouseFrame.released&(1U<<b))inputQueue.button(b,false);
+        }
+        while(!pendingTyping.empty()) {
+            opennow::KeyStroke stroke;
+            if(!typedStroke(pendingTyping.front(),stroke)){pendingTyping.erase(0,1);continue;}
+            if(!inputQueue.key(stroke))break;
+            pendingTyping.erase(0,1);
+        }
+    } else if(!streaming)pendingTyping.clear();
+#endif
     const auto motion=touchMouse.update(data,pointerInput);
     const auto pointer=launcher.update(data,now,pointerInput);
     inputQueue.move(motion.dx+pointer.dx,motion.dy+pointer.dy);
@@ -1014,6 +1104,9 @@ bool draw(ps5::demo::Canvas& c) noexcept {
         if(pressed&PS5_PAD_BUTTON_CROSS)searchInput.append();
         if(pressed&PS5_PAD_BUTTON_SQUARE)searchInput.erase();
         if(pressed&PS5_PAD_BUTTON_TRIANGLE)searchInput.text[0]=0;
+#ifdef OPENNOW_PS4
+        if((pressed&PS5_PAD_BUTTON_R1)&&opennow::ps4hid::imeOpen(u"Search games",searchInput.text,true))imeTarget=ImeTarget::search;
+#endif
         if(pressed&PS5_PAD_BUTTON_CIRCLE)searchInput.open=false;
         else if(pressed&PS5_PAD_BUTTON_OPTIONS) {
             pthread_mutex_lock(&viewMutex);std::memcpy(pendingSearch,searchInput.text,sizeof(pendingSearch));pthread_mutex_unlock(&viewMutex);
