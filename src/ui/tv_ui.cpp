@@ -1263,10 +1263,13 @@ void aboutPane(Canvas& c, const Model& m) {
     infoValue(c,rowsX+rowsW-22,y+42,OPENNOW_VERSION,face);
     y+=88;
 #ifdef OPENNOW_PS4
-    const float h=160;
+    const float h=208;
     rowFrame(c,m,rowsX,y,rowsW,h,false);
     label(c,Face::black,21,rowsX+22,y+32,"Credits & licenses",face);
-    drawWrapped(c,Face::semibold,16,rowsX+22,y+52,24,"PS4 port by iHaiDeeZ. Original PS5 port by Portablelle; OpenNOW and OpenNOW-Switch by Open Cloud Gaming. Fonts: Nunito and IBM Plex Mono (SIL OFL 1.1). stb_truetype and stb_image (public domain / MIT). Full notices ship with the app in THIRD_PARTY_NOTICES.",rowsW-44,4,muted);
+    drawWrapped(c,Face::semibold,16,rowsX+22,y+52,24,"PS4 port by iHaiDeeZ. Original PS5 port by Portablelle, with zortos293 and Brozz-bot (OpenNOW-PS5). "
+        "OpenNOW by zortos293, Kief5555, Jayian1890, zaloguj12 and the Open Cloud Gaming contributors; OpenNOW-Switch by zortos293 and Blade-Punisher. "
+        "Built on ps4-kit with Mesa RADV, FFmpeg, libpeer, mbedTLS, libsrtp, usrsctp and Opus. Fonts: Nunito and IBM Plex Mono (SIL OFL 1.1). "
+        "stb_truetype and stb_image (public domain / MIT). Full notices ship with the app in THIRD_PARTY_NOTICES.",rowsW-44,6,muted);
 #else
     const float h=136;
     rowFrame(c,m,rowsX,y,rowsW,h,false);

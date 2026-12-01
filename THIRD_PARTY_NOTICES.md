@@ -210,3 +210,25 @@ The original runtime boilerplate source archive used here has SHA-256 `133b4ec9d
 - NVST QoS wire layout and successful-send accounting in `src/stream/nvst_qos.hpp` are adapted from OpenCloudGaming/OpenNOW’s `nvst_control.rs` and PR #908, under GPL-3.0-or-later. Exact revision is pinned in `upstream-lock.json`. No Qt/Rust runtime is distributed.
 
 - The original PS5 port and its launcher-input and multichannel-audio updates are from **Portablelle/OpenNOW-PS5**, GPL-3.0-or-later. Development build `00.002.045` adapts commits `123eb46d42f8da96f1cf6665eaa8257cb4563eb2` and `93040397d39dc81f62546aa03289af87afc8d9a0`. The revision is pinned as `Portablelle-OpenNOW-PS5`. Local adaptations preserve the newer interface, physical touchpad clicks, sandbox account storage, custom stream settings, and artwork cache. See [the PS5 applicability audit](docs/PS5_UPSTREAM_SYNC.md). Existing upstream and dependency notices remain applicable.
+
+## PS4 port
+
+The PS4 port by [iHaiDeeZ](https://github.com/iHaiDeeZ) (`ps4/`, `src/platform/ps4/`, and code marked
+`OPENNOW_PS4`) is GPL-3.0-or-later like the rest of the app. Its build adds these components:
+
+- **ps4-kit** ([iHaiDeeZ/ps4-kit](https://github.com/iHaiDeeZ/ps4-kit), MIT, `licenses/ps4-kit.txt`): the
+  runtime linked into the eboot (heap, threads, crash log, VideoOut swapchain `gpu/ps4_vk_wsi.cpp`) and the
+  build and packaging scripts.
+- **Mesa RADV** (MIT, `licenses/mesa-radv.txt`): the Vulkan driver the GPU presenter
+  (`src/stream/ps4_gpu_presenter.cpp`) draws with, built by ps4-kit with its PS4 patch series
+  (`gpu/mesa-patches`), statically linked.
+- **The ps4-kit sysroot** (OpenOrbis PS4 toolchain C library, LLVM libc++, Apache-2.0 with LLVM exceptions):
+  libcurl (curl license), OpenSSL (Apache-2.0), zlib (zlib license) and FFmpeg 7.1 libavcodec, libavutil
+  and libswscale (LGPL-2.1-or-later), statically linked. Their upstream licenses apply to those archives.
+- **Opus**, **Mbed TLS**, **libsrtp** and **usrsctp**, built by `ps4/build-deps.sh` from the same pinned
+  sources as the PS5 build (notices above and in `licenses/`).
+- **Videodec2 structure layouts** in `src/stream/ps4_video_decoder.cpp` follow
+  [shadPS4](https://github.com/shadps4-emu/shadPS4)'s `videodec2.h` (GPL-2.0-or-later); no shadPS4 code is
+  included.
+- The GLSL shaders in `ps4/shaders/` are original and compiled to SPIR-V at build time with glslang (not
+  shipped).

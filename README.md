@@ -1,209 +1,227 @@
 <p align="center">
-  <img src="docs/branding/opennow-icon-alpha.png" width="128" height="128" alt="OpenNOW PS5 app icon" />
-</p>
-
-<h1 align="center">OpenNOW PS5</h1>
-
-<p align="center">
-  Native GeForce NOW cloud gaming on PlayStation 5.<br />
-  Original PS5 port by <a href="https://github.com/Portablelle">Portablelle</a>.<br />
-  PS4 port by <a href="https://github.com/iHaiDeeZ">iHaiDeeZ</a> (see <a href="ps4/README.md">ps4/README.md</a>).<br />
-  Development continues at <a href="https://github.com/OpenCloudGaming">Open Cloud Gaming</a>.
+  <img src="docs/images/banner.png" alt="OpenNOW PS4, GeForce NOW cloud gaming on a jailbroken PS4" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/OpenCloudGaming/OpenNOW-PS5/releases"><strong>Downloads</strong></a> ·
-  <a href="#install">Installation</a> ·
-  <a href="#build-and-test">Build from source</a> ·
-  <a href="https://github.com/OpenCloudGaming/OpenNOW-PS5/issues">Report an issue</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="https://github.com/iHaiDeeZ/OpenNOW-PS4/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/iHaiDeeZ/OpenNOW-PS4?label=release&color=76b900"></a>
+  <img alt="PS4 homebrew" src="https://img.shields.io/badge/PS4-homebrew-1f5fd6">
+  <img alt="GeForce NOW" src="https://img.shields.io/badge/GeForce%20NOW-cloud%20gaming-40e0d0">
+  <a href="LICENSE"><img alt="GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-ff8ad4"></a>
 </p>
+
+<h3 align="center">Your GeForce NOW library, streamed to the PS4.</h3>
 
 <p align="center">
-  <a href="https://github.com/OpenCloudGaming/OpenNOW-PS5/actions/workflows/tooling.yml"><img src="https://github.com/OpenCloudGaming/OpenNOW-PS5/actions/workflows/tooling.yml/badge.svg" alt="Host validation" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later" /></a>
-  <img src="https://img.shields.io/badge/platform-PS5-006FCD" alt="Platform: PS5" />
-  <img src="https://img.shields.io/badge/status-experimental_alpha-orange" alt="Status: experimental alpha" />
+  <a href="https://github.com/iHaiDeeZ/OpenNOW-PS4/releases/latest"><b>⬇ Get the latest version</b></a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#controls">Controls</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="#thanks">Credits</a> ·
+  <a href="ps4/README.md">Building</a>
 </p>
 
-OpenNOW PS5 lets you sign in to NVIDIA, browse the GeForce NOW catalog, and stream games with native hardware video decoding, GPU presentation, and DualSense controls. It builds on the public [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW) projects.
+---
 
-**Credit for the original PS5 port and the base this repository builds on goes to [Portablelle](https://github.com/Portablelle).** He started the project in [Portablelle/OpenNOW-PS5](https://github.com/Portablelle/OpenNOW-PS5). This repository continues his work under Open Cloud Gaming.
+## Overview
 
-**This is an experimental, console-tested alpha.** It requires a PS5 that can run native homebrew. It is not a retail PlayStation application and is not affiliated with Sony or NVIDIA. Expect bugs, incomplete features, and limited firmware and loader coverage.
+OpenNOW PS4 brings NVIDIA's GeForce NOW cloud gaming to jailbroken PS4 consoles as an app you launch
+from the home screen. You sign in with your NVIDIA account, browse your library and the store, press
+**Cross**, and play your PC games streamed from a GeForce NOW server with a DualShock 4, a USB keyboard
+and a USB mouse.
 
-## Downloads
+It is the PS4 port of [OpenNOW PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5), the native PS5
+client [Portablelle](https://github.com/Portablelle) created with [zortos293](https://github.com/zortos293),
+built on the open [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW) projects of
+[Open Cloud Gaming](https://github.com/OpenCloudGaming). Their history is part of this repository.
 
-**[Open Cloud Gaming releases](https://github.com/OpenCloudGaming/OpenNOW-PS5/releases)** is the download location for new versions. Development, issues, and pull requests now live in **[OpenCloudGaming/OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5)**.
+Under the hood, the stream arrives over WebRTC, the PS4's video decoder (or FFmpeg on the CPU) decodes
+the H.264 video, and the PS4's GPU converts, scales and draws every frame through Vulkan: Mesa's RADV
+driver, adapted to the PS4 by [ps4-kit](https://github.com/iHaiDeeZ/ps4-kit).
 
-The latest release is **[0.3.0](https://github.com/OpenCloudGaming/OpenNOW-PS5/releases/tag/0.3.0)**, with native content version `00.003.000`. Download `OpenNOW-PS5-0.3.0.zip` and `SHA256SUMS` from that release's Assets section. The manifest is also there.
+You need your own GeForce NOW membership. Nothing is bundled: the games run on NVIDIA's servers, from
+the stores you own them on.
 
-Older releases, up to 0.1, are still available from the [previous repository](https://github.com/Portablelle/OpenNOW-PS5/releases). They come from a separate development history. They do **not** include this repository's newer signaling and sandbox-login fixes, and their controls and setup can differ. Follow the notes attached to the version you download. A matching PS5 content-version number does not mean that two packages contain the same code.
+## Highlights
 
-## Screenshots
+**Your cloud library on the TV**
+- **Library**, **Recent**, **Store** and **Settings** tabs, switched with **L1 / R1**, with cover art
+  (kept on the PS4 if you like).
+- Search the store with the on-screen keyboard, a USB keyboard, or the PS4's own keyboard (**R1**).
+- Each game shows its stores; pick the stream profile before you press Play.
 
-| Library | Store |
-| --- | --- |
-| ![Library with cover art, store marks and the focused game panel](docs/screenshots/library.jpg) | ![GeForce NOW catalog grid](docs/screenshots/browse.jpg) |
-| **Game details** | **Sign in** |
-| ![Game details with store selection, Play and Add to Home Screen](docs/screenshots/detail-action.jpg) | ![NVIDIA device-code sign-in with QR code](docs/screenshots/signin-code.jpg) |
-| **Streaming settings** | **Input & controllers** |
-| ![Streaming settings](docs/screenshots/settings-stream.jpg) | ![Controller dead zones, vibration and mouse sensitivity](docs/screenshots/settings-controller.jpg) |
-| **Queue** | **Home-screen tile created** |
-| ![Session queue stage](docs/screenshots/queued.jpg) | ![Add to Home Screen result](docs/screenshots/tile-success.jpg) |
+**Up to 1080p at 60 frames a second**
+- H.264 decoded by the PS4's video hardware or in software; presets for 1080p60, 1080p30, 720p60 and
+  720p30, or your own resolution, frame rate and bitrate.
+- The PS4's GPU converts each picture from YUV, scales it to the screen and draws the menus over it, so
+  the CPU is free for decoding and the network. On a launch PS4, 1080p60 with software decoding plays
+  at full speed (1.4 ms of GPU time a frame).
+- HEVC on a PS4 Pro running in its NEO mode (experimental).
 
-Screenshots come from the host preview renderer (`tools/preview-port.sh`) with live GeForce NOW cover art.
+**The DualShock 4, a keyboard and a mouse**
+- The controller goes straight to the game, with rumble.
+- **OPTIONS + Triangle** opens an on-screen keyboard; **OPTIONS + R3** turns the right stick into a mouse.
+- USB keyboards and mice work in games; the keyboard also drives the menus (arrows, Enter, Esc, Tab).
+- End the session with **OPTIONS + touchpad** or your own button shortcut.
 
-## What works
+**Settings that apply at once**
+- Streaming, display, controller deadzones and vibration, region and cover art storage, saved the moment
+  you change them.
+- Switches for the diagnostics: a frame-time log and the live video statistics, both easy to turn off.
 
-- A controller-first interface that follows OpenNOW's console mode, with store brand marks and frame-time animation.
-- NVIDIA device-code sign-in, saved login, and automatic credential renewal, including renewal during a stream.
-- Separate account Library and Store sections, real cover art, search, session allocation, queue progress, and cancellation.
-- Session resume after an app restart, and detection of a session that is already running.
-- Home-screen tiles that launch one game directly (see below).
-- Native H.264 and HEVC Main10 video decoding, GPU presentation, and stereo Opus audio.
-- DualSense gamepad input with rumble, adjustable stick dead zones, vibration and mouse sensitivity, touchpad mouse controls, and an in-game keyboard.
-- Streaming presets and custom resolution, FPS, bitrate, codec, and hardware/software decoding settings.
-- Bounded on-disk artwork caching that survives app restarts.
-- Qualified asynchronous UHD Main10 decoding with owned input buffers and GPU surface leases.
+## Getting started
 
-One recorded console test received and presented a 3840 × 2160 Main10 SDR stream at approximately **92 FPS and 51–52 Mb/s** for more than 19 minutes, with no recorded RTP/AU loss, queue overflow, decoder reset, or API error. See [stream quality and measurements](docs/STREAM_QUALITY.md) for the test conditions.
+**You need:** a jailbroken PS4 with **GoldHEN**, a wired or good 5 GHz network connection, and a
+**GeForce NOW** account. A paid membership is recommended: free accounts wait in a queue with adverts
+and can be limited by NVIDIA.
 
-### Known limits
+1. Grab the latest **`OpenNOW-PS4-vXX.XX.pkg`** from the
+   [releases page](https://github.com/iHaiDeeZ/OpenNOW-PS4/releases/latest) and install it with
+   GoldHEN's **Package Installer**.
+2. Start **OpenNOW**. Press **Cross** to sign in: it shows a code and a QR code. Open NVIDIA's link on
+   your phone or PC, enter the code and log in there. The PS4 never sees your password.
+3. Pick a game in **Library** or **Store**, press **Cross**, choose a stream profile and press **Cross**
+   again to play.
 
-- Sustained **120 FPS gameplay and real HDR source content are not validated**. A selected profile or HDMI output mode is not proof of the stream's actual format or frame rate.
-- The server can supply a different frame rate, bitrate, or dynamic range from the requested profile. Some earlier 90 FPS requests received 60 FPS.
-- The deeper decode pipeline applies to qualified UHD Main10. H.264 still uses depth one.
-- Audio is stereo only. Surround (5.1 and 7.1) is turned off for now. Broader game, display, firmware, and loader compatibility needs testing.
-- Software decoding supports H.264 SDR only. Hardware H.264 and HEVC Main10 modes are offered only after startup qualification. AV1 is not implemented; the current [PS5_Vulkan video limitations](https://github.com/mihawk-99/PS5_Vulkan/blob/f3cbf875f89978deae9f855b9be2610cec2818ae/docs/CTS_GAPS.md) do not provide an alternative decoder.
+> **Tip:** for 1080p60, set **Settings → Streaming → Decoding** to **Software**: on a launch PS4 it keeps
+> up at full speed. **Hardware** uses less of the CPU and is smooth at 720p60; at 1080p60 the PS4's
+> decoder can fall behind and stutter.
 
-## Game home-screen tiles
-
-OpenNOW accepts standard PS5 forwarder tiles that launch one GeForce NOW
-catalog variant directly, using saved login and stream settings. This needs
-ShadowMountPlus and either the standard launcher or a compatible elfldr.
-Creation, listing, and removal use a bundled independent installer through
-elfldr on port 9021. Tiles stream over that socket without sandbox discovery.
-OpenNOW stays sandboxed, including its fonts, certificates,
-GPU startup, and saved data. See [title forwarding](docs/TITLE_FORWARDING.md) for the argv
-contract, permission requirements, API, and remaining console tests.
-
-## Install
-
-You need a compatible native-homebrew PS5 environment, a GeForce NOW account with access to the games and streaming modes you want, and a suitable display. This is a **directory package**, not a retail PKG installer.
-
-1. Download the application ZIP and `SHA256SUMS` from the [release page](https://github.com/OpenCloudGaming/OpenNOW-PS5/releases) and read the notes for that version.
-2. Run `sha256sum <downloaded-file.zip>` on Linux or `shasum -a 256 <downloaded-file.zip>` on macOS. Compare the result with the ZIP's entry in `SHA256SUMS`.
-3. Close OpenNOW before replacing an installation. Keep a backup outside directories scanned by the loader, so a duplicate title ID cannot become the registered installation.
-4. Extract the archive and install the complete `PPSA99082` folder through a compatible native homebrew directory loader, such as ShadowMountPlus. Follow the loader's registration procedure and make sure another app does not use that title ID.
-5. Open the app and use the NVIDIA authorization page and code shown on screen to sign in. On current development builds, check that the app reports the NVIDIA account is saved before closing it.
-
-Current development builds need no `launch-age.txt` setup. If the home-screen icon or background stays stale after an update, use the loader's supported refresh or re-registration procedure.
+**Updating OpenNOW:** install the newer package on top of the old one. Your login and settings live in
+`/data/opennow/` and survive updates. **Settings → About** shows which version you're on.
 
 ## Controls
 
-These mappings describe the current development build, not every legacy release. During gameplay, normal gamepad input goes to the streamed game.
+### In the menus
 
-| Control | Menu action |
-| --- | --- |
-| Cross | Sign in, open game details, or activate the selected control |
-| D-pad | Move through games or Settings controls |
-| L1 / R1 | Switch top-level Library, Store, and Settings sections |
-| Square | Refresh Library/Store; Revert a settings draft |
-| Triangle | Open catalog search; Add to Home Screen in game details |
-| Circle | Back or Cancel inside a screen/dialog; close the app at the top level |
-| Options | Save a valid stream-settings draft; submit catalog search |
-| Options + touchpad | Stop streaming, cancel queueing, or retry session cleanup |
+| Press | To |
+|---|---|
+| D-pad | Move around |
+| L1 / R1 | Switch tabs (Library, Recent, Store, Settings) |
+| Cross | Open a game / play / confirm |
+| Circle | Go back (on the main tabs: close OpenNOW) |
+| Triangle | Search the store |
+| Square | Reload the page |
+| Up / Down on a game | Choose the stream profile |
+| Left / Right on a game | Switch between the game's stores |
 
-Move past the edge of a game page to load the next or previous page. In game details, choose a store and a preset or your saved default, then press Cross to play. That one-off choice does not overwrite the saved default. Sign-out is in **Settings → Account**, with confirmation; L1 + R1 no longer signs out.
+### In the search
 
-In catalog search, use the D-pad to select a character and Cross to type it. Square deletes a character, Triangle clears the text, Options submits, and Circle cancels.
+| Press | To |
+|---|---|
+| D-pad, Cross | Type with the on-screen keyboard |
+| Square / Triangle | Delete a letter / clear the field |
+| R1 | Type with the PS4's keyboard |
+| OPTIONS | Search |
+| Circle | Close the search |
 
-During streaming, the touchpad moves the mouse. A physical click with one finger is left-click; with two fingers it is right-click. **Options + Triangle** opens or closes the in-game keyboard, and **Options + Square** sends gamepad Back/View. In the keyboard, Cross presses a key, Square is Backspace, Triangle is Space, L1 toggles Shift, and Circle closes the keyboard. The keyboard overlays the video; typed text is not echoed or logged. Options can reach the game before the second button of a shortcut is pressed.
+### While playing
 
-**Options + R3** toggles launcher mouse mode. Use the right stick to move, R2/L2 for left/right clicks and dragging, the D-pad to scroll, Square to cycle pointer speed, and Triangle to open the keyboard. The touchpad mouse still works. Launcher mode suppresses ordinary gamepad input until you exit it. The pointer comes from the cloud stream, not a local position estimate.
+Everything goes to the game, except:
 
-### Custom stream settings and artwork cache
+| Press | To |
+|---|---|
+| OPTIONS + touchpad click | End the session (also from the queue and error screens) |
+| Your end-session shortcut | End the session (default **L1 + L2 + L3 + R1 + R2 + R3**, set in **Settings → Input & controllers**) |
+| OPTIONS + Triangle | Open or close the on-screen keyboard |
+| OPTIONS + R3 | Mouse mode on or off |
+| OPTIONS + Square | Send the game's Back button |
 
-**Settings → Network** selects **Automatic (NVIDIA)** or a manual region from NVIDIA's current list. Left/right changes and saves the preference immediately; Refresh reloads the available regions. Existing settings files migrate to Automatic. The choice applies to new sessions, including game home-screen tiles; resuming a session keeps its existing server. If a manual region is unavailable, choose another region or Automatic.
+**On-screen keyboard:** D-pad and **Cross** type, **Square** deletes, **Triangle** types a space, **L1**
+is Shift, **R1** opens the PS4's keyboard, **Circle** closes it.
 
-The Network pane shows the regional endpoint and the last allocated streaming server. The allocated server also appears while connecting and in the in-game keyboard/mouse overlay. These can be different addresses. Automatic uses NVIDIA's routing; the app does not currently measure or rank region latency.
+**Mouse mode:** the right stick moves the pointer, **R2** and **L2** are the left and right buttons, the
+D-pad scrolls, **Square** changes the pointer speed and **Triangle** opens the keyboard.
 
-Development build `00.002.043` adds editable stream settings. In **Settings → Stream**, left/right changes a value; Cross opens a digit editor for resolution, FPS, or bitrate. L1/R1 choose common values inside those editors. Options saves, Square reverts, and unsaved changes remain when leaving the pane. Saved settings apply to the next session, not an already-running game.
+Consoles set to confirm with **Circle** swap Cross and Circle in the menus.
 
-The application allows even dimensions from 320×180 up to 3840×2160 and integer frame rates from 30–120 with qualified hardware decoding. Software H.264 is limited to 1920×1080 and 30–60 FPS. The bitrate limit is 4–100 Mb/s. Hardware availability and the current output can narrow those ranges; invalid or unqualified combinations cannot be saved. These are request limits, not guarantees of server acceptance or sustained performance. Video keeps its aspect ratio instead of stretching non-16:9 resolutions.
+## Settings at a glance
 
-Hardware H.264 requires fixed-resolution streaming. When switching from an adaptive configuration, the app asks before changing that policy. HEVC Main10 SDR and HDR have separate runtime qualification paths. Existing preset-only settings files are migrated without changing the saved NVIDIA login.
+| Section | What's there |
+|---|---|
+| Streaming | Resolution, frame rate, bitrate, decoding (Hardware / Software), codec, presets |
+| Display & audio | **Draw the screen with the GPU** (on by default; applies at the next start), video output, last session's audio |
+| Input & controllers | Stick deadzones, vibration, game settings persistence, end-session shortcut |
+| Network | Your GeForce NOW region and the connection check |
+| Storage | Cover art cache, **Performance log**, **Video statistics** |
+| Account | Your NVIDIA account and sign-out |
+| About | Version, credits and licences |
 
-**Settings → Cover art & cache** controls persistent artwork storage under `/download0/opennow/artwork`. The cache has a 64 MiB budget and at most 128 images, with oldest-access eviction. Larger images can remain memory-only. Turning saving off retains existing disk content; Clear removes only cache files, even while saving is off. It does not remove your login, stream settings, or NVIDIA Library entries.
+## Your files
 
-Development build `00.002.046` streams audio in stereo only. The 5.1 and 7.1 selector from `00.002.045` is turned off for now, and **Settings → Display & audio** shows stereo as a fixed value. A saved Auto, 5.1, or 7.1 choice is kept in the settings file but requests stereo. Sessions now start when NVIDIA's offer includes a separate microphone audio section; `00.002.045` rejected those offers with "Server did not offer supported audio". See [the original PS5 upstream audit](docs/PS5_UPSTREAM_SYNC.md) for the imported functionality and verification limits.
+Everything the app creates sits in **`/data/opennow/`**:
 
-## Privacy and saved login
+- `account.bin`: your saved NVIDIA login (sign out to delete it)
+- `settings.bin`, `recent.bin`, `end-shortcut.bin`: your settings, recent games and shortcut
+- `session.bin`: the running cloud session, to resume it after a restart
+- `artwork/`: the cover art cache
+- `network.log`, `media.log`: connection and streaming logs for bug reports
+- `live-video.status`: live video statistics while streaming (**Settings → Storage → Video statistics**)
+- `ui-perf.log`: frame times (**Settings → Storage → Performance log**)
 
-Starting with development build `00.002.039`, the app saves NVIDIA credentials and its device identity in **`/download0/opennow/account.bin`**, inside the title's writable sandbox. Earlier builds attempted to use `/data/opennow`. If an existing legacy account file is readable, the app continues using it without copying or deleting it. Otherwise, sign in once to create the sandbox account file.
+## FAQ
 
-The account file has owner-only permissions but is **not encrypted**. Keep it private. Ordinary app closure and replacement of application files retain the saved login. Removing the title or clearing its download data can erase it. Full console-reboot persistence still needs live validation.
+**Which settings should I use?**
+Start with **720p60** and **Hardware** decoding. For 1080p60, use **Software** decoding. Lower the
+bitrate if your connection struggles.
 
-The app restores and renews the login automatically. Temporary network failures retain the credentials and retry. NVIDIA can require sign-in again if credentials expire or are revoked. The UI shows whether the account is saved. **Settings → Account → Sign out** removes the saved login after confirmation; closing the app or stopping a game does not.
+**The picture stutters or freezes for a moment.**
+Check the network first: a wired connection helps most. Then lower the bitrate or the resolution. With
+**Video statistics** on, `live-video.status` shows whether frames were lost on the way or by the decoder.
 
-Private diagnostics also live under `/download0/opennow`; an explicit local marker enables a short troubleshooting video capture. **Do not upload this directory, account files, or unredacted session logs in an issue.** Public source and release packages exclude credentials, personal configuration, console dumps, and captured gameplay.
+**I'm stuck in a queue with adverts.**
+That's GeForce NOW's free tier. A paid membership skips it.
 
-## Build and test
+**A session is still running after an error.**
+Press **OPTIONS + touchpad** on the error screen to end it, or end it from another device.
 
-Clone the active repository:
+**Does it work on a PS4 Pro?**
+Yes. The Pro runs OpenNOW in its NEO mode (its own CPU clocks): there the CPU draws the screen, and HEVC
+is available (experimental). The GPU drawing is tested on the original PS4.
 
-```sh
-git clone https://github.com/OpenCloudGaming/OpenNOW-PS5.git
-cd OpenNOW-PS5
-```
+**How do I report a bug?**
+[Open an issue](https://github.com/iHaiDeeZ/OpenNOW-PS4/issues). Attach `media.log`, `network.log` and
+`live-video.status` from `/data/opennow/`, and mention the version (**Settings → About**), your PS4 model
+and firmware, and the stream settings.
 
-Host tests use synthetic fixtures and need no console or NVIDIA account. Install Clang with AddressSanitizer and UndefinedBehaviorSanitizer support, Python 3, `glslang-tools`, and development headers for libcurl, EGL, OpenGL, Opus, mbedTLS, libsrtp2, and usrsctp. On Ubuntu, these headers come from `libcurl4-openssl-dev libegl-dev libgl-dev libopus-dev libmbedtls-dev libsrtp2-dev libusrsctp-dev`. Then run:
+## Good to know
 
-```sh
-CC=clang CXX=clang++ bash tools/test-port.sh
-```
+- OpenNOW draws a 1920×1080 SDR picture; the PS4 scales it to your TV. No HDR or 4K.
+- Audio is stereo.
+- Home-screen tiles for single games are a PS5 feature and aren't available on the PS4.
+- Turn off **Settings → Display & audio → Draw the screen with the GPU** if the picture looks wrong; the
+  CPU then draws it as in earlier versions.
 
-To build the native GPU package on a Linux Docker host:
+## Building
 
-```sh
-bash tools/gpu/build-local.sh
-```
+See **[ps4/README.md](ps4/README.md)**: OpenNOW PS4 builds in WSL with
+[ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) (OpenOrbis toolchain, clang 21). The PS5 build and its
+documentation are unchanged in `docs/`.
 
-The build retrieves and verifies pinned public dependencies and writes `dist/PPSA99082` and `dist/manifest.json`. It does not deploy to a console. No proprietary Sony SDK or firmware module is included. Passing host tests and a native build does not prove live streaming works on a PS5.
+## Thanks
 
-For a synthetic catalog preview on Linux or macOS:
+- **[Portablelle](https://github.com/Portablelle)**: created OpenNOW PS5, the app this port is built on
+- **[zortos293](https://github.com/zortos293)**: OpenNOW, OpenNOW-Switch and much of OpenNOW PS5
+- **[Brozz-bot](https://github.com/Brozz-bot)**: OpenNOW PS5's QWERTY search keyboard
+- **[Kief5555](https://github.com/Kief5555)**, **[Jayian1890](https://github.com/Jayian1890)**,
+  **[zaloguj12](https://github.com/zaloguj12)** and every [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW)
+  contributor, and **[Blade-Punisher](https://github.com/Blade-Punisher)** for
+  [OpenNOW-Switch](https://github.com/OpenCloudGaming/OpenNOW-Switch)
+- **[Open Cloud Gaming](https://github.com/OpenCloudGaming)**: home of the OpenNOW projects
+- **[Mesa](https://mesa3d.org)**: the RADV Vulkan driver that draws every frame
+- **[OpenOrbis](https://github.com/OpenOrbis)** and **[GoldHEN](https://github.com/GoldHEN)**: the PS4
+  toolchain and homebrew enabler
+- **[shadPS4](https://github.com/shadps4-emu/shadPS4)**: the PS4 Videodec2 structure layouts
+- **[FFmpeg](https://ffmpeg.org)**, **[libpeer](https://github.com/sepfy/libpeer)**, **Mbed TLS**,
+  **libsrtp**, **usrsctp**, **Opus**, **curl** and **cJSON**
 
-```sh
-bash tools/preview-port.sh
-```
+Everyone's licences are in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)** and `licenses/`.
 
-Screen images are written to `build/preview/`, with the Library also at `build/preview.png`. Linux needs Python Pillow; macOS uses `sips`. The preview downloads public artwork and uses fixture account/settings data, not an authenticated session or video stream.
+## License and disclaimer
 
-See [contributing](CONTRIBUTING.md) for the development workflow, [native hardware video](docs/NATIVE_HARDWARE_VIDEO.md) for the GPU path, and [development build notes](docs/DEVELOPMENT_BUILDS.md) for launch recovery, signaling fixes, and the alternative SSH build workflow.
+Released under the **GNU General Public License, version 3 or later**, the same licence as OpenNOW PS5.
+See [LICENSE](LICENSE). Third-party components keep their own licences.
 
-## Documentation
-
-| Guide | Contents |
-| --- | --- |
-| [Stream quality](docs/STREAM_QUALITY.md) | Profiles, measurements, and validation limits |
-| [Port status](docs/PORT_STATUS.md) | Implementation history and console results |
-| [Development builds](docs/DEVELOPMENT_BUILDS.md) | Behavior changes since the original alpha |
-| [Android upstream sync](docs/UPSTREAM_SYNC.md) | Reviewed fixes, ported behavior, and platform-specific exclusions |
-| [Original PS5 upstream sync](docs/PS5_UPSTREAM_SYNC.md) | Launcher input, video overlays, multichannel audio, and retained local behavior |
-| [Troubleshooting](docs/TROUBLESHOOTING.md) | Build, loader, and deployment checks |
-| [Third-party notices](THIRD_PARTY_NOTICES.md) | Component licenses and source provenance |
-
-Some tooling guides describe optional workflows inherited from the native application boilerplate. For the OpenNOW GPU package, start with the build command above and the notes for your release.
-
-## Credits and license
-
-[Portablelle](https://github.com/Portablelle) created the original PS5 port and established the base for this project. **The original PS5 work is his.** Development continues here under [Open Cloud Gaming](https://github.com/OpenCloudGaming), with the [original repository](https://github.com/Portablelle/OpenNOW-PS5) and its commit history preserved as the project's starting point.
-
-Thanks also to the [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW) and [OpenNOW-Switch](https://github.com/OpenCloudGaming/OpenNOW-Switch) authors and contributors for the authentication, streaming protocol, and transport foundations.
-
-The PS4 port is by [iHaiDeeZ](https://github.com/iHaiDeeZ), built on the [ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) runtime; see [ps4/README.md](ps4/README.md).
-
-The PS5 platform, decoder, and GPU work also builds on ProsperoLight, public PS5 hardware-video research, Kodi PS5, ps5-opengl, and the native application boilerplate. Their roles, licenses, and source revisions remain in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [upstream-lock.json](upstream-lock.json), and the source headers.
-
-The combined native application is **[GPL-3.0-or-later](LICENSE)**. Third-party components retain their own licenses and notices. PlayStation, DualSense, NVIDIA, and GeForce NOW are trademarks of their respective owners.
+This is a fan-made project with no ties to NVIDIA or Sony Interactive Entertainment. NVIDIA and
+GeForce NOW are trademarks of NVIDIA Corporation; PlayStation, PS4 and DualShock are trademarks of Sony
+Interactive Entertainment. You need your own GeForce NOW membership, and you play games you own on
+their stores.
