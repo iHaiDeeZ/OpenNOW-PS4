@@ -24,6 +24,9 @@ extern "C" {
 void opennow_media_note(const char*);
 unsigned long long sceKernelGetProcessTime();
 int sceKernelIsNeoMode();
+const char* sceKernelGetFsSandboxRandomWord();
+int sceKernelLoadStartModule(const char*,std::size_t,const void*,std::uint32_t,void*,int*);
+int sceKernelDlsym(int,const char*,void**);
 }
 
 namespace opennow::ps4gpu {
@@ -345,7 +348,11 @@ bool start() noexcept {
  ps4kit::set_stats_log(false);
  ps4kit::set_step_trace(statistics.load()?300:0);
  const auto begin=sceKernelGetProcessTime();
- if(!createDevice()||!createPool()||!createPipelines()||!createSwapchain())return false;
+ const bool made=createDevice()&&createPool()&&createPipelines()&&createSwapchain();
+ // RADV loaded libSceGnmDriver with the device and may have used the GPU: from here on closing the app
+ // needs sceGnmSubmitDone, also while the screen is idle (no flips) or the CPU draws it.
+ if(s.device!=VK_NULL_HANDLE)gnmDriver();
+ if(!made)return false;
  running=true;
  setStatus("GPU \xC2\xB7 Vulkan (RADV)");
  note("GPU presenter ready in %llu ms: %u swapchain images",static_cast<unsigned long long>((sceKernelGetProcessTime()-begin)/1000),s.imageCount);
@@ -460,8 +467,55 @@ bool present() noexcept {
 }
 
 void resetMaxima() noexcept {cpuMaxUs=0;gpuMaxUs=0;}
+
+namespace {
+std::atomic<int(*)()> gnmSubmitDone{nullptr};
+std::atomic<unsigned long long> lastSubmitDone{0};
+}
+int gnmDriver() noexcept {
+ // libSceVdecCore calls into libSceGnmDriver, which an app that never draws with GNM does not load:
+ // the first call ends the app (0xa0020101). After the kit's RADV has loaded it (GPU presenter),
+ // loading it again returns the same module.
+ static const int module=[]{
+  char path[128];const char* word=sceKernelGetFsSandboxRandomWord();
+  // A Pro running the app in NEO mode uses the NEO build of the driver.
+  if(sceKernelIsNeoMode()==1) {
+   std::snprintf(path,sizeof(path),"/%s/common/lib/libSceGnmDriverForNeoMode.sprx",word?word:"system");
+   const int neo=sceKernelLoadStartModule(path,0,nullptr,0,nullptr,nullptr);
+   if(neo>=0)return neo;
+  }
+  std::snprintf(path,sizeof(path),"/%s/common/lib/libSceGnmDriver.sprx",word?word:"system");
+  return sceKernelLoadStartModule(path,0,nullptr,0,nullptr,nullptr);
+ }();
+ static const bool attached=[]{
+  void* fn=nullptr;
+  if(module<0||sceKernelDlsym(module,"sceGnmSubmitDone",&fn)!=0||!fn) {
+   note("GPU sceGnmSubmitDone not found (module %x): closing the app may end it as a crash",static_cast<unsigned>(module));
+   return false;
+  }
+  gnmSubmitDone.store(reinterpret_cast<int(*)()>(fn));
+  note("GPU sceGnmSubmitDone ready: the screen loops call it (the system suspends the app there)");
+  return true;
+ }();
+ (void)attached;
+ return module;
+}
+void submitDone() noexcept {
+ const auto fn=gnmSubmitDone.load(std::memory_order_relaxed);
+ if(!fn)return;
+ // At most every 4 ms (as the kit's RADV between flips): a suspend waits for the next one.
+ const auto now=sceKernelGetProcessTime();
+ if(now-lastSubmitDone.load(std::memory_order_relaxed)<4000)return;
+ lastSubmitDone.store(now,std::memory_order_relaxed);
+ fn();
+}
 }
 namespace opennow {
+// A PS4 Pro running the app in NEO mode: its CPU cores run at 2.13 GHz (a launch PS4's at 1.6 GHz).
+bool ps4NeoMode() noexcept {
+ static const bool neo=sceKernelIsNeoMode()==1;
+ return neo;
+}
 // Software 1080p60 is offered while the GPU draws the screen (stream_settings.hpp). Before
 // demo::run starts the presenter (settings load early): whether it will try.
 bool ps4GpuPresentation() noexcept {

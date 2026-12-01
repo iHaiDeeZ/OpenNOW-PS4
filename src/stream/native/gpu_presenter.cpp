@@ -356,7 +356,7 @@ void shutdown() noexcept{}
 std::optional<video::NativeMode> allocationFor(const StreamSettings&) noexcept{return {};}
 #ifdef OPENNOW_PS4
 // Hardware H.264 up to 1080p60; software up to 1080p30-sized work, 1080p60 while the GPU draws the
-// screen (stream_settings.hpp).
+// screen or on a Pro in NEO mode (stream_settings.hpp).
 bool settingsAvailable(const StreamSettings& settings) noexcept{
  return validateSettings(settings)==SettingsError::none&&ps4WithinLimits(settings);
 }

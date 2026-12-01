@@ -1085,7 +1085,8 @@ void streamPane(Canvas& c, const Model& m) {
 #ifdef OPENNOW_PS4
             if(d.hardware())sub="Any whole number, 30 to 60";
             else {
-                // More than 1080p30-sized work is offered only while the GPU draws the screen, as a test.
+                // More than 1080p30-sized work: offered while the GPU draws the screen, and on a Pro in
+                // NEO mode (its faster CPU draws it there) as a test.
                 const bool test=static_cast<long long>(d.width)*d.height*d.fps>1920LL*1080*30;
                 std::snprintf(help,sizeof(help),"Software: up to %d FPS at %d\xC3\x97%d%s",maxFps(d),d.width,d.height,test?" \xC2\xB7 a test above 1080p30":"");sub=help;
             }

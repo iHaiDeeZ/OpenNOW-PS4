@@ -176,7 +176,8 @@ Press **OPTIONS + touchpad** on the error screen to end it, or end it from anoth
 
 **Does it work on a PS4 Pro?**
 Yes. The Pro runs OpenNOW in its NEO mode (its own CPU clocks): there the CPU draws the screen, and HEVC
-is available (experimental). The GPU drawing is tested on the original PS4.
+is available (experimental). Software decoding at 1080p60 is offered there too, as a test of whether
+its faster CPU keeps up. The GPU drawing is tested on the original PS4.
 
 **How do I report a bug?**
 [Open an issue](https://github.com/iHaiDeeZ/OpenNOW-PS4/issues). Attach `media.log`, `network.log` and

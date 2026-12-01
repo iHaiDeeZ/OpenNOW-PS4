@@ -49,11 +49,15 @@ inline SettingsError validateSettings(const StreamSettings& settings) noexcept {
 bool ps4HevcAvailable() noexcept;
 // The GPU draws the screen in this run (ps4_gpu_presenter.cpp); before it starts, whether it will try.
 bool ps4GpuPresentation() noexcept;
+// A PS4 Pro running the app in NEO mode (its CPU at 2.13 GHz; the GPU presenter doesn't run there).
+bool ps4NeoMode() noexcept;
 // What a PS4 plays. Hardware (Videodec2) up to 1920x1080 at 60 FPS: H.264 on any PS4, HEVC SDR
-// (Main10, 8- or 10-bit streams) on a Pro. Software (FFmpeg on the Jaguar cores, H.264 only): with the
-// CPU also converting every picture it kept up with 1080p30-sized work (1080p30, 720p60). With the GPU
-// converting and drawing, FFmpeg has those cores: 1080p60 is allowed, as a test of whether it keeps up.
-inline long long ps4SoftwarePixelRate() noexcept {return 1920LL*1080*(ps4GpuPresentation()?60:30);}
+// (Main10, 8- or 10-bit streams) on a Pro. Software (FFmpeg on the Jaguar cores, H.264 only): on a
+// launch PS4 (1.6 GHz) with the CPU also converting every picture it kept up with 1080p30-sized work
+// (1080p30, 720p60). With the GPU converting and drawing, FFmpeg has those cores and 1080p60 plays at
+// full speed (v00.40). A Pro in NEO mode draws with the CPU, but its cores run a third faster: 1080p60
+// is offered there too, as a test of whether it keeps up.
+inline long long ps4SoftwarePixelRate() noexcept {return 1920LL*1080*(ps4GpuPresentation()||ps4NeoMode()?60:30);}
 inline bool ps4WithinLimits(const StreamSettings& s) noexcept {
  if(s.hardware()) {
   if(s.width>1920||s.height>1080||s.fps>60)return false;

@@ -34,7 +34,8 @@ inline StreamSettings stepController(StreamSettings s,ControllerRow row,int dire
 #ifdef OPENNOW_PS4
 // The PS4 plays up to 1920×1080 either way: 60 FPS in hardware (H.264, and HEVC on a Pro), and in
 // software (H.264) as many frames as the Jaguar decodes at that size (ps4SoftwarePixelRate(): 30 at
-// 1080p and 60 at 720p when the CPU draws the screen; 60 at 1080p, as a test, when the GPU does).
+// 1080p and 60 at 720p when the CPU draws the screen on a launch PS4; 60 at 1080p when the GPU draws
+// it, and as a test on a PS4 Pro in NEO mode, whose faster CPU draws it).
 // Same limits as gpu::settingsAvailable, so the steppers never reach a draft that can't be saved.
 inline int maxWidth(const StreamSettings&) noexcept {return 1920;}
 inline int maxHeight(const StreamSettings&) noexcept {return 1080;}

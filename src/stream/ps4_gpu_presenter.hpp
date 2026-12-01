@@ -73,6 +73,16 @@ void waitIdle() noexcept;
 // Draws the frame and queues its flip behind the GPU work. False: the GPU path failed.
 bool present() noexcept;
 
+// --- the system's suspend (closing the app, rest mode) -----------------------------------------
+// Once the app has put work on the GPU (Videodec2 decodes with GPU compute; this presenter draws),
+// the system suspends it only at its next sceGnmSubmitDone. Without one the suspend times out and
+// the app ends as a crash (0xa0d0c00a CPU_FAULT_SUBMITDONE_TIMEOUT_IN_SUSPEND_ASYNC). ps4-kit's RADV
+// calls it after its flips; both screen loops call submitDone() after each flip and while they wait.
+// gnmDriver(): libSceGnmDriver (its NEO build on a Pro in NEO mode), loaded once: the module handle or
+// the load error. From then on submitDone() calls its sceGnmSubmitDone, at most every 4 ms. Any thread.
+int gnmDriver() noexcept;
+void submitDone() noexcept;
+
 // --- statistics (live-video.status) -----------------------------------------------------------
 struct Stats {
  std::uint64_t frames=0,cpuUs=0,cpuMaxUs=0;        // present(): recording + submit + present, on the CPU

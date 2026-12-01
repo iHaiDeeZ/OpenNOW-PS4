@@ -1435,6 +1435,9 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
             while (!stopRequested.load() && !draw(canvas))
             {
                 perf.idle();
+                // An idle screen submits nothing, so no flip calls sceGnmSubmitDone: closing the app
+                // (or rest mode) suspends it there, and times out into a crash without one.
+                opennow::ps4gpu::submitDone();
                 sceKernelUsleep(1000);
                 begin = sceKernelGetProcessTime();
             }
@@ -1566,8 +1569,10 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
         auto& canvas=index ? second : first;
         // Poll promptly so a 60 FPS stream does not wait another 16 ms for a flip.
 #ifdef OPENNOW_PS4
+        // sceGnmSubmitDone while waiting and after each flip (ps4gpu::submitDone): once Videodec2 has run
+        // GPU work, closing the app suspends it only there; without one the system ends it as a crash.
         auto begin=sceKernelGetProcessTime();
-        while (!stopRequested.load()&&!draw(canvas)) {perf.idle();sceKernelUsleep(2000);begin=sceKernelGetProcessTime();}
+        while (!stopRequested.load()&&!draw(canvas)) {perf.idle();opennow::ps4gpu::submitDone();sceKernelUsleep(2000);begin=sceKernelGetProcessTime();}
         const auto drawn=sceKernelGetProcessTime();
 #else
         while (!stopRequested.load()&&!draw(canvas)) sceKernelUsleep(2000);
@@ -1578,6 +1583,7 @@ void run(DrawScene draw, std::string_view ready_message) noexcept
         flush_range(index ? second_frame : mapped,frame_bytes);
         if (sceVideoOutSubmitFlip(video,first_buffer+static_cast<int>(index),1,++serial)<0)
             halt("OpenNOW: flip failed");
+        opennow::ps4gpu::submitDone();
 #else
         flush_range(index ? second_frame : mapped,frame_bytes);
         if (sceVideoOutSubmitFlip(video,index,1,++serial)<0)

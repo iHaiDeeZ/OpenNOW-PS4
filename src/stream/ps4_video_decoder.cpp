@@ -12,6 +12,7 @@
 // sceVideodec2CreateDecoder.
 #include "ps4_video_decoder.hpp"
 #include "hardware_video_contract.hpp"
+#include "ps4_gpu_presenter.hpp"
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -64,9 +65,7 @@ int sceKernelMapDirectMemory(void**,std::size_t,int,int,std::int64_t,std::size_t
 int sceKernelReleaseDirectMemory(std::int64_t,std::size_t);
 int sceKernelMapNamedFlexibleMemory(void**,std::size_t,int,int,const char*);
 int sceKernelMunmap(void*,std::size_t);
-const char* sceKernelGetFsSandboxRandomWord();
 int sceKernelIsNeoMode();
-int sceKernelLoadStartModule(const char*,std::size_t,const void*,std::uint32_t,void*,int*);
 void opennow_media_note(const char*);
 unsigned long long sceKernelGetProcessTime();
 }
@@ -129,18 +128,10 @@ bool Ps4VideoDecoder::open(Codec codec,unsigned width,unsigned height,unsigned f
  char text[256];
  if(hevc&&!hevcSupported()){note("HWDEC HEVC needs a PS4 Pro in NEO mode");return fail(-9);}
  // libSceVdecCore calls into libSceGnmDriver, which an app that never draws with
- // GNM does not load: the first call ends the app (0xa0020101). Load it first.
- static const int gnm=[]{
-  char path[128];const char* word=sceKernelGetFsSandboxRandomWord();
-  // A Pro running the app in NEO mode uses the NEO build of the driver.
-  if(sceKernelIsNeoMode()==1) {
-   std::snprintf(path,sizeof(path),"/%s/common/lib/libSceGnmDriverForNeoMode.sprx",word?word:"system");
-   const int neo=sceKernelLoadStartModule(path,0,nullptr,0,nullptr,nullptr);
-   if(neo>=0)return neo;
-  }
-  std::snprintf(path,sizeof(path),"/%s/common/lib/libSceGnmDriver.sprx",word?word:"system");
-  return sceKernelLoadStartModule(path,0,nullptr,0,nullptr,nullptr);
- }();
+ // GNM does not load: the first call ends the app (0xa0020101). Load it first. Its GPU
+ // work also makes closing the app wait for sceGnmSubmitDone, which the screen loops
+ // call from here on (ps4gpu::submitDone).
+ const int gnm=ps4gpu::gnmDriver();
  // (With the GPU presenter running, ps4-kit's RADV has loaded the same module already.)
  if(gnm<0){std::snprintf(text,sizeof(text),"HWDEC libSceGnmDriver load rc=%x%s",gnm,external_.base?" (loaded by the GPU presenter: going on)":"");note(text);}
  if(gnm<0&&!external_.base)return fail(gnm);

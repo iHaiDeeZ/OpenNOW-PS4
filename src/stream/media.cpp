@@ -103,7 +103,8 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  // GFN sends one slice per frame: slice threading decodes on a single Jaguar core.
  // Frame threading spreads frames over cores (LOW_DELAY would turn it off) at the
  // cost of (threads-1) frames of latency. More than 1080p30-sized work (1080p60, offered
- // only while the GPU converts and draws, so the converter's cores are free) gets a fifth.
+ // while the GPU converts and draws, so the converter's cores are free, or on a Pro in NEO
+ // mode, whose cores are a third faster) gets a fifth.
  const bool heavy=static_cast<long long>(settings_.width)*settings_.height*settings_.fps>1920LL*1080*30;
  codec_->thread_count=heavy?5:4;codec_->thread_type=FF_THREAD_FRAME|FF_THREAD_SLICE;codec_->flags2|=AV_CODEC_FLAG2_FAST;
  {char note[120];std::snprintf(note,sizeof(note),"VIDEO software decoder: %d frame threads for %dx%d at %d FPS",codec_->thread_count,settings_.width,settings_.height,settings_.fps);opennow_media_note(note);}
