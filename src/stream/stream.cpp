@@ -272,7 +272,12 @@ for(unsigned i=0;i<64;++i)if(!peer_connection_loop(pc_)||failed_)break;
     stats.packets_received,stats.access_units_completed,stats.access_units_dropped,media_.frames.load(),media_.decodeError.load(),media_.audioPackets.load(),media_.audioErrors.load());
    // Replace a small private snapshot, so late symptoms remain observable after
    // the bounded startup media log has filled. No session/network secrets.
+#ifdef OPENNOW_PS4
+   // Settings > Storage > Video statistics turns it off.
+   if(auto* live=ps4gpu::statisticsOn()?std::fopen(opennow_storage_file("live-video.status"),"wb"):nullptr){
+#else
    if(auto* live=std::fopen(opennow_storage_file("live-video.status"),"wb")){
+#endif
     std::fprintf(live,"version=" OPENNOW_VERSION " elapsed_us=%llu width=%d height=%d bytes=%u decoded=%u presented=%u error=%d hdr=%d lost=%u gaps=%u queue_lost=%u resets=%u qos_open=%d qos_queued=%u capture_bytes=%zu capture_done=%d\n",
      static_cast<unsigned long long>(now-started_),media_.decodedWidth.load(),media_.decodedHeight.load(),media_.videoBytes.load(),media_.frames.load(),media_.presented.load(),media_.decodeError.load(),media_.actualHdr.load(),stats.access_units_dropped,stats.sequence_gaps,media_.queueDrops.load(),media_.recoveryResets.load(),peer_connection_datachannel_is_open(pc_,6),qos_.queuedCount(),capture_.bytes(),capture_.done());
     std::fprintf(live,"au_received=%u queue_depth=%u queue_peak=%u queue_max_us=%llu decode_calls=%u decode_us=%llu decode_max_us=%llu gpu_calls=%u gpu_us=%llu gpu_max_us=%llu\n",
@@ -288,16 +293,25 @@ for(unsigned i=0;i<64;++i)if(!peer_connection_loop(pc_)||failed_)break;
      const auto h=media_.ps4Timing();const unsigned bytes=media_.videoBytes.load();
      const auto span=statusAt_?now-statusAt_:0;const unsigned kbps=span?static_cast<unsigned>((bytes-statusBytes_)*8000ull/span):0;
      statusAt_=now;statusBytes_=bytes;
+     // GPU presentation: present_* is the presenter's CPU time (recording, submit, the flip queued)
+     // over present_frames screen frames, gpu_frame_* those frames' commands on the GPU; this stream's.
+     const bool gpu=media_.gpuVideo();
+     const auto g=ps4gpu::stats(),base=media_.gpuBaseline();
+     const unsigned long long presentUs=gpu?g.cpuUs-base.cpuUs:media_.presentUs.load(),presentMaxUs=gpu?g.cpuMaxUs:media_.presentMaxUs.load();
      std::fprintf(live,"hw=%d hw_pictures=%llu hw_copy_us=%llu hw_decode_us=%llu hw_decode_max_us=%llu hw_flush_us=%llu hw_flush_max_us=%llu hw_flush_calls=%llu hw_lines_us=%llu conversions=%u convert_us=%llu convert_max_us=%llu convert_skipped=%u convert_threads=%d present_us=%llu present_max_us=%llu video_kbps_recent=%u video_kbps_average=%llu\n",
       media_.ps4Hardware(),static_cast<unsigned long long>(h.pictures),static_cast<unsigned long long>(h.copyUs),static_cast<unsigned long long>(h.decodeUs),static_cast<unsigned long long>(h.decodeMaxUs),
       static_cast<unsigned long long>(h.flushUs),static_cast<unsigned long long>(h.flushMaxUs),static_cast<unsigned long long>(h.flushCalls),static_cast<unsigned long long>(h.linesUs),
-      media_.conversions.load(),static_cast<unsigned long long>(media_.convertUs.load()),static_cast<unsigned long long>(media_.convertMaxUs.load()),media_.convertSkipped.load(),Media::convertThreads,
-      static_cast<unsigned long long>(media_.presentUs.load()),static_cast<unsigned long long>(media_.presentMaxUs.load()),kbps,
+      media_.conversions.load(),static_cast<unsigned long long>(media_.convertUs.load()),static_cast<unsigned long long>(media_.convertMaxUs.load()),media_.convertSkipped.load(),gpu?0:Media::convertThreads,
+      presentUs,presentMaxUs,kbps,
       now>started_?static_cast<unsigned long long>(bytes)*8000ull/(now-started_):0ull);
      std::fprintf(live,"hw_units=%llu hw_au_avg_bytes=%llu hw_au_max_bytes=%llu hw_decode_hist_ms=<4:%llu,<8:%llu,<12:%llu,<16:%llu,<24:%llu,>=24:%llu\n",
       static_cast<unsigned long long>(h.units),static_cast<unsigned long long>(h.units?h.bytes/h.units:0),static_cast<unsigned long long>(h.maxBytes),
       static_cast<unsigned long long>(h.hist[0]),static_cast<unsigned long long>(h.hist[1]),static_cast<unsigned long long>(h.hist[2]),
       static_cast<unsigned long long>(h.hist[3]),static_cast<unsigned long long>(h.hist[4]),static_cast<unsigned long long>(h.hist[5]));
+     std::fprintf(live,"presenter=%s present_frames=%llu present_video_frames=%llu gpu_frames=%llu gpu_frame_us=%llu gpu_frame_max_us=%llu\n",
+      gpu?"gpu":"cpu",gpu?static_cast<unsigned long long>(g.frames-base.frames):static_cast<unsigned long long>(media_.presented.load()),
+      static_cast<unsigned long long>(g.videoFrames-base.videoFrames),static_cast<unsigned long long>(g.gpuFrames-base.gpuFrames),
+      static_cast<unsigned long long>(g.gpuUs-base.gpuUs),static_cast<unsigned long long>(g.gpuMaxUs));
     }
 #endif
     std::fclose(live);

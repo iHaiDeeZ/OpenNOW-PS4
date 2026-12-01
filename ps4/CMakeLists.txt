@@ -1,9 +1,11 @@
 # OpenNOW PS4: the OpenNOW PS5 port's app on the ps4-kit runtime (OpenOrbis C library, clang 21,
 # libc++ 21). Built by ps4/build.sh in WSL.
 #
-# This first build is the PS5 port's CPU path (no OPENNOW_GPU): the UI drawn by the CPU into linear
-# VideoOut buffers, H.264 decoded by FFmpeg in software, or by the PS4's video hardware through
-# libSceVideodec2 (src/stream/ps4_video_decoder.cpp) when Settings > Streaming > Decoding is Hardware.
+# Not the PS5's OPENNOW_GPU (its OpenGL presenter): H.264 is decoded by FFmpeg in software, or by the
+# PS4's video hardware through libSceVideodec2 (src/stream/ps4_video_decoder.cpp) when Settings >
+# Streaming > Decoding is Hardware. The screen is drawn by the PS4's GPU through ps4-kit's RADV
+# (src/stream/ps4_gpu_presenter.cpp: YUV sampled, converted and scaled there, the CPU-drawn interface
+# composited over it), or, as a fallback, by the CPU into linear VideoOut buffers.
 cmake_minimum_required(VERSION 3.20)
 project(opennow_ps4 C CXX ASM)
 include($ENV{HOME}/ps4-kit/ps4-kit.cmake)
@@ -39,7 +41,7 @@ target_compile_definitions(opennow_peer PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1 DISA
 target_include_directories(opennow_peer PRIVATE ${OPENNOW_DEPS}/include ${OPENNOW_ROOT}/vendor/libpeer/src
                            ${OPENNOW_ROOT}/src/vendor)
 
-set(OPENNOW_VERSION "00.32" CACHE STRING "App version")
+set(OPENNOW_VERSION "00.33" CACHE STRING "App version")
 add_executable(opennow ${OPENNOW_SOURCES})
 # OPENNOW_PS4_VERSION: the About page and the media log show the package's version (src/version.hpp).
 target_compile_definitions(opennow PRIVATE OPENNOW_PS5=1 OPENNOW_PS4=1 "OPENNOW_PS4_VERSION=\"${OPENNOW_VERSION}\"")
@@ -56,6 +58,25 @@ target_link_libraries(opennow PRIVATE opennow_peer
     ${PS4_SYSROOT}/lib/libavcodec.a ${PS4_SYSROOT}/lib/libswscale.a ${PS4_SYSROOT}/lib/libavutil.a
     ${PS4_SYSROOT}/lib/libz.a
     -lSceVideoOut -lSceAudioOut -lScePad -lSceUserService -lSceSystemService -lSceNet -lSceVideodec2 -lSceKeyboard -lSceMouse -lSceImeDialog)
+# GPU presentation (src/stream/ps4_gpu_presenter.cpp): ps4-kit's RADV and its VideoOut swapchain, and
+# the presenter's shaders compiled to SPIR-V arrays (ps4_<name>_<stage>.h in the build directory).
+find_program(OPENNOW_GLSLANG glslangValidator HINTS $ENV{HOME}/ps4kit-build/host-tools/bin REQUIRED)
+set(OPENNOW_SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+set(OPENNOW_SHADER_HEADERS)
+foreach (shader present.vert video.frag ui.frag)
+    string(REPLACE "." "_" shader_name ps4_${shader})
+    set(shader_header ${OPENNOW_SHADER_DIR}/${shader_name}.h)
+    add_custom_command(
+        OUTPUT ${shader_header}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${OPENNOW_SHADER_DIR}
+        COMMAND ${OPENNOW_GLSLANG} -V --quiet --vn ${shader_name} -o ${shader_header} ${CMAKE_CURRENT_LIST_DIR}/shaders/${shader}
+        DEPENDS ${CMAKE_CURRENT_LIST_DIR}/shaders/${shader}
+        VERBATIM)
+    list(APPEND OPENNOW_SHADER_HEADERS ${shader_header})
+endforeach ()
+target_sources(opennow PRIVATE ${OPENNOW_SHADER_HEADERS})
+target_include_directories(opennow PRIVATE ${OPENNOW_SHADER_DIR})
+ps4_kit_link_mesa(opennow)
 ps4_kit_app(opennow)
 # The kit wraps statvfs/fstatvfs but (unlike openat & co.) doesn't force the C library's statvfs.lo in,
 # so a reference to __real_fstatvfs stayed an import and create-fself refused the eboot ("missing module

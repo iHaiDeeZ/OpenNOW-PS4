@@ -16,6 +16,7 @@ public:
   const std::uint8_t* luma=nullptr;
   const std::uint8_t* chroma=nullptr;
   unsigned width=0,height=0,pitch=0,slot=0;
+  unsigned generation=0;   // reset() and close() end a generation; older pictures need no release
  };
  enum class Result { picture, none, error };
  Ps4VideoDecoder()=default;
@@ -34,6 +35,12 @@ public:
  // hist: access units whose Decode+Flush took <4, <8, <12, <16, <24 and >=24 ms.
  struct Timing { std::uint64_t pictures=0,copyUs=0,decodeUs=0,decodeMaxUs=0,flushUs=0,flushMaxUs=0,flushCalls=0,linesUs=0,units=0,bytes=0,maxBytes=0,hist[6]{}; };
  Timing timing() const noexcept { return timing_; }
+ // GPU presentation (ps4_gpu_presenter): decode into this GPU-visible memory instead of the
+ // decoder's own, when the pictures fit. Set before open().
+ void usePictureMemory(std::uint8_t* base,std::size_t bytes) noexcept { external_={base,bytes}; }
+ bool picturesExternal() const noexcept { return picturesExternal_; }
+ // Whether the CPU reads the pictures (each one's stale cache lines are flushed first). Any thread.
+ void setCpuReads(bool on) noexcept { cpuReads_.store(on); }
 private:
  struct Memory { void* address=nullptr; std::size_t bytes=0; std::int64_t start=-1; };
  // Slots move free -> decoder/picture on the decode thread; release() may run on the
@@ -58,5 +65,9 @@ private:
  std::array<std::atomic<Slot>,slots> pool_{};
  Timing timing_{};
  void clearPool() noexcept { for(auto& slot:pool_)slot.store(Slot::free); }
+ struct External { std::uint8_t* base=nullptr; std::size_t bytes=0; } external_{};
+ bool picturesExternal_=false;
+ std::atomic_bool cpuReads_{true};
+ std::atomic<unsigned> generation_{0};
 };
 }
