@@ -960,13 +960,23 @@ DraftStatus draftStatus(const Model& m) {
     DraftStatus s{};
     const unsigned dirty=changedRows(m.draft,m.defaults);
     const char* problem=settingsProblem(m.draft,m.draftAvailable);
+#ifdef OPENNOW_PS4
+    // Changes apply on their own; a valid change is only "dirty" until the worker saves it.
+    if(dirty&&problem){s.title="Not applied";s.body=problem;s.tone=coral;return s;}
+    if(dirty&&m.adjusted){std::snprintf(s.buffer,sizeof(s.buffer),"%u setting%s adjusted",m.adjusted,m.adjusted==1?"":"s");s.title=s.buffer;s.body="Changed to fit Software decoding. Applied right away.";s.tone=yellow;return s;}
+    if(dirty){s.title="Applied";s.body="Saved on this PS4. Used when you press Play.";s.tone=mint;return s;}
+#endif
     if(dirty&&problem){s.title="Can\xE2\x80\x99t save yet";s.body=problem;s.tone=coral;}
     else if(dirty&&m.adjusted){std::snprintf(s.buffer,sizeof(s.buffer),"%u setting%s adjusted",m.adjusted,m.adjusted==1?"":"s");s.title=s.buffer;s.body="Changed to fit Software decoding. Kept until you Save or Revert.";s.tone=yellow;}
     else if(dirty){std::snprintf(s.buffer,sizeof(s.buffer),"%u unsaved change%s",rowCount(dirty),rowCount(dirty)==1?"":"s");s.title=s.buffer;s.body="Kept until you Save or Revert, even if you leave.";s.tone=yellow;}
     else if(m.settings.saveError){std::snprintf(s.buffer,sizeof(s.buffer),"Couldn\xE2\x80\x99t save on this PS4 \xC2\xB7 error %d",m.settings.saveError);s.title="Not saved";s.body=s.buffer;s.tone=coral;}
     else if(m.settings.savedUnavailable){s.title="Saved choice not qualified";s.body="It doesn\xE2\x80\x99t work on this PS4 or output now. Using the best available.";s.tone=yellow;}
     else if(m.settings.loadCorrupt||m.settings.loadUnreadable){s.title="Saved settings ignored";s.body="They couldn\xE2\x80\x99t be read. Using the best available.";s.tone=yellow;}
+#ifdef OPENNOW_PS4
+    else {s.title=m.settings.saved?"Saved on this PS4":"Best available";s.body="Changes apply right away. Used when you press Play.";s.tone=mint;}
+#else
     else {s.title=m.settings.saved?"Saved on this PS4":"Best available";s.body=m.settings.saved?"Used when you press Play.":"Used when you press Play. Not saved yet.";s.tone=mint;}
+#endif
     return s;
 }
 void draftCard(Canvas& c, const Model& m) {
@@ -1224,10 +1234,17 @@ void aboutPane(Canvas& c, const Model& m) {
     rowText(c,rowsX,y,84,"Version","OpenNOW for PS4 \xC2\xB7 alpha build");
     infoValue(c,rowsX+rowsW-22,y+42,OPENNOW_VERSION,face);
     y+=88;
+#ifdef OPENNOW_PS4
+    const float h=160;
+    rowFrame(c,m,rowsX,y,rowsW,h,false);
+    label(c,Face::black,21,rowsX+22,y+32,"Credits & licenses",face);
+    drawWrapped(c,Face::semibold,16,rowsX+22,y+52,24,"PS4 port by iHaiDeeZ. Original PS5 port by Portablelle; OpenNOW and OpenNOW-Switch by Open Cloud Gaming. Fonts: Nunito and IBM Plex Mono (SIL OFL 1.1). stb_truetype and stb_image (public domain / MIT). Full notices ship with the app in THIRD_PARTY_NOTICES.",rowsW-44,4,muted);
+#else
     const float h=136;
     rowFrame(c,m,rowsX,y,rowsW,h,false);
     label(c,Face::black,21,rowsX+22,y+32,"Credits & licenses",face);
     drawWrapped(c,Face::semibold,16,rowsX+22,y+52,24,"Built on OpenNOW and OpenNOW-Switch by Open Cloud Gaming. Fonts: Nunito and IBM Plex Mono (SIL OFL 1.1). stb_truetype and stb_image (public domain / MIT). Full notices ship with the app in THIRD_PARTY_NOTICES.",rowsW-44,3,muted);
+#endif
     y+=h+4;
     rowFrame(c,m,rowsX,y,rowsW,84,false);
     rowText(c,rowsX,y,84,"Unofficial client","Not affiliated with NVIDIA or Sony. GeForce NOW is a trademark of NVIDIA.");
@@ -1594,8 +1611,12 @@ void settings(Canvas& c, const Model& m) {
     } else if(m.pane==SettingsPane::stream||m.pane==SettingsPane::controller) {
         const bool canSave=changedRows(m.draft,m.defaults)&&!settingsProblem(m.draft,m.draftAvailable);
         left[l++]={Glyph::circle,"Sections"};
+#ifdef OPENNOW_PS4
+        (void)canSave;   // changes apply as they are made
+#else
         left[l++]={Glyph::square,"Revert"};
         right[r++]={Glyph::options,"Save",Glyph::none,nullptr,canSave?mint:muted};
+#endif
         if(m.pane==SettingsPane::controller)
             right[r++]=m.settingsRow<static_cast<unsigned>(ControllerRow::persistGameSettings)?Hint{Glyph::dpad,"Adjust"}:
                 m.settingsRow==static_cast<unsigned>(ControllerRow::count)?Hint{Glyph::cross,"Record"}:Hint{Glyph::cross,"Toggle"};

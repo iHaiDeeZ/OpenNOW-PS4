@@ -135,6 +135,11 @@ std::atomic_bool tileCancel{false};
 std::atomic_bool tileRunning{false};
 bool confirmSignOut=false;
 opennow::StreamSettings draft{};
+#ifdef OPENNOW_PS4
+// Settings apply as soon as they change: the screen thread hands a valid draft to the worker,
+// which saves it and publishes it as the new default. Guarded by viewMutex.
+bool saveRequested=false;opennow::StreamSettings saveRequest{},lastAutoSave{};
+#endif
 opennow::StreamSettings proposal{};
 unsigned draftRevision=0;
 unsigned adjusted=0;
@@ -520,6 +525,12 @@ void* worker(void*) {
             if (!login.restore(id,sceKernelGetProcessTime()/1000000))
                 login.begin(id,sceKernelGetProcessTime()/1000000);
         }
+#ifdef OPENNOW_PS4
+        {
+            pthread_mutex_lock(&viewMutex);const bool wanted=saveRequested;const auto requested=saveRequest;saveRequested=false;pthread_mutex_unlock(&viewMutex);
+            if(wanted&&action!=17)store.save(OPENNOW_SETTINGS_PATH,requested,opennow::gpu::settingsAvailable);
+        }
+#endif
         if(action==16&&request.hasSettings)store.save(OPENNOW_SETTINGS_PATH,request.settings,opennow::gpu::settingsAvailable);
         if(action==17)store.reset(OPENNOW_SETTINGS_PATH);
         {
@@ -754,9 +765,18 @@ void proposeDraft(const opennow::StreamSettings& next) noexcept {
     draft=next;
 }
 void draftCommands(unsigned pressed) noexcept {
+#ifdef OPENNOW_PS4
+    // No Save or Revert: a change that this PS4 can play is saved right away.
+    (void)pressed;
+    if(opennow::ui::changedRows(draft,publishedDefaults)&&!opennow::ui::settingsProblem(draft,acceptSettings(draft))&&!(draft==lastAutoSave)) {
+        lastAutoSave=draft;
+        pthread_mutex_lock(&viewMutex);saveRequest=draft;saveRequested=true;pthread_mutex_unlock(&viewMutex);
+    }
+#else
     if(pressed&PS5_PAD_BUTTON_SQUARE){draft=publishedDefaults;adjusted=0;}
     if((pressed&PS5_PAD_BUTTON_OPTIONS)&&opennow::ui::changedRows(draft,publishedDefaults)&&!opennow::ui::settingsProblem(draft,acceptSettings(draft)))
         submit(16,{-1,-1,1,true,draft});
+#endif
 }
 void editStream(unsigned pressed,const opennow::ui::StreamCaps& caps) noexcept {
     using opennow::ui::StreamRow;
@@ -779,7 +799,12 @@ void editStream(unsigned pressed,const opennow::ui::StreamCaps& caps) noexcept {
     if((direction&&row==StreamRow::resolution)||(common&&(row==StreamRow::resolution||row==StreamRow::fps||row==StreamRow::bitrate)))
         draft=opennow::ui::stepCommon(draft,row,direction?direction:common);
     if(pressed&PS5_PAD_BUTTON_CROSS) {
-        if(row==StreamRow::reset)submit(17,{});
+        if(row==StreamRow::reset) {
+#ifdef OPENNOW_PS4
+            pthread_mutex_lock(&viewMutex);saveRequested=false;pthread_mutex_unlock(&viewMutex);
+#endif
+            submit(17,{});
+        }
         else numberEdit=opennow::ui::beginEdit(row,draft);
     }
     draftCommands(pressed);

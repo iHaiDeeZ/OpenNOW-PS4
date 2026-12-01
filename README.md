@@ -7,6 +7,7 @@
 <p align="center">
   Native GeForce NOW cloud gaming on PlayStation 5.<br />
   Original PS5 port by <a href="https://github.com/Portablelle">Portablelle</a>.<br />
+  PS4 port by <a href="https://github.com/iHaiDeeZ">iHaiDeeZ</a> (see <a href="ps4/README.md">ps4/README.md</a>).<br />
   Development continues at <a href="https://github.com/OpenCloudGaming">Open Cloud Gaming</a>.
 </p>
 
@@ -200,6 +201,8 @@ Some tooling guides describe optional workflows inherited from the native applic
 [Portablelle](https://github.com/Portablelle) created the original PS5 port and established the base for this project. **The original PS5 work is his.** Development continues here under [Open Cloud Gaming](https://github.com/OpenCloudGaming), with the [original repository](https://github.com/Portablelle/OpenNOW-PS5) and its commit history preserved as the project's starting point.
 
 Thanks also to the [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW) and [OpenNOW-Switch](https://github.com/OpenCloudGaming/OpenNOW-Switch) authors and contributors for the authentication, streaming protocol, and transport foundations.
+
+The PS4 port is by [iHaiDeeZ](https://github.com/iHaiDeeZ), built on the [ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) runtime; see [ps4/README.md](ps4/README.md).
 
 The PS5 platform, decoder, and GPU work also builds on ProsperoLight, public PS5 hardware-video research, Kodi PS5, ps5-opengl, and the native application boilerplate. Their roles, licenses, and source revisions remain in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [upstream-lock.json](upstream-lock.json), and the source headers.
 

@@ -1,5 +1,10 @@
 # OpenNOW PS4 build
 
+PS4 port by [iHaiDeeZ](https://github.com/iHaiDeeZ). Original PS5 port by
+[Portablelle](https://github.com/Portablelle); [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW),
+[OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) and
+[OpenNOW-Switch](https://github.com/OpenCloudGaming/OpenNOW-Switch) by Open Cloud Gaming.
+
 The PS4 build of [OpenNOW PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5): the same app on the
 [ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) runtime (OpenOrbis C library, clang 21, libc++ 21), packaged
 as a fake-signed PKG for GoldHEN. Title ID `ONOW00001`; data in `/data/opennow` on the console.
