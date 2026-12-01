@@ -311,7 +311,12 @@ bool Login::acceptTokens(const Response& response, bool refreshing, std::uint64_
 void Login::authenticated(std::uint64_t now) noexcept {
     secureErase(deviceCode_,sizeof(deviceCode_));
     const bool saved = view_.sessionSaved;
+    // Keep the name verify() just read from userinfo (the reset used to wipe it, so the corner
+    // always said "NVIDIA account").
+    char displayName[sizeof(view_.displayName)];
+    std::memcpy(displayName,view_.displayName,sizeof(displayName));
     view_ = {}; view_.profileVerified = true; view_.sessionSaved = saved;
+    std::memcpy(view_.displayName,displayName,sizeof(displayName));
     if (!serviceValid(now)) {
         restoring_ = true; view_.state = State::requesting; refreshAt_ = nextPoll_ = now + 30;
         view_.canSignOut = true;
@@ -335,6 +340,11 @@ bool Login::verify(std::uint64_t now, bool refreshing) noexcept {
         if (*subject && std::strlen(subject) < sizeof(session_.subject)) {
             copy(session_.subject,subject); receivedIdentity = true;
         }
+#ifdef OPENNOW_PC_PROBE
+        // Probe only: which userinfo fields NVIDIA sends (names and value types, never values).
+        for (cJSON* item = profile.value ? profile.value->child : nullptr; item; item = item->next)
+            std::fprintf(stderr,"  [userinfo] %s: %s%zu\n",item->string?item->string:"?",cJSON_IsString(item)?"string len ":cJSON_IsObject(item)?"object ":cJSON_IsArray(item)?"array ":"other ",cJSON_IsString(item)?std::strlen(item->valuestring):static_cast<std::size_t>(0));
+#endif
         const char* preferred = string(profile.value,"preferred_username");
         const char* email = string(profile.value,"email");
         if (*preferred) std::snprintf(view_.displayName,sizeof(view_.displayName),"%s",preferred);

@@ -979,9 +979,12 @@ DraftStatus draftStatus(const Model& m) {
 #endif
     return s;
 }
+// Sidebar rows: 52 px apart (58 left the 7th pane, Network, under the summary card).
+constexpr float navTop=168, navStep=52;
 void draftCard(Canvas& c, const Model& m) {
     const StreamSettings& d=m.draft;
-    const float x=119, y=508, w=314, h=392, ix=x+22, iw=w-44;
+    // Below the last pane row, down to the sidebar panel's inner edge (y 900).
+    const float x=119, y=navTop+(settingsPanes-1)*navStep+38, w=314, h=900-y, ix=x+22, iw=w-44;
     c.roundRect(x,y,w,h,26,face,10);
     c.roundRectStroke(x,y,w,h,26,1,face,seamAlpha);
     char text[96];
@@ -1329,12 +1332,12 @@ const char* paneName(SettingsPane pane) {
 bool settingsDialog(const Model& m) {return m.edit.open()||m.confirmClear||m.confirmFixed||m.confirmSignOut;}
 void settingsSidebar(Canvas& c, const Model& m) {
     panel(c,96,124,360,792,40);
-    const float activeY=follow(m,motionKey(paneAnim,1),168+static_cast<float>(m.pane)*58.0f,36);
-    c.roundRect(119,activeY-27,314,54,27,face);
-    if(!m.settingsContent&&!settingsDialog(m))focusFrame(c,119,activeY-27,314,54,27);
+    const float activeY=follow(m,motionKey(paneAnim,1),navTop+static_cast<float>(m.pane)*navStep,36);
+    c.roundRect(119,activeY-25,314,50,25,face);
+    if(!m.settingsContent&&!settingsDialog(m))focusFrame(c,119,activeY-25,314,50,25);
     for(unsigned i=0;i<settingsPanes;++i) {
         const auto pane=static_cast<SettingsPane>(i);
-        const float cy=168+i*58.0f;
+        const float cy=navTop+i*navStep;
         paneIcon(c,pane,135,cy);
         fitted(c,Face::black,19,181,cy,paneName(pane),236,mix(face,faceText,std::clamp(1-std::abs(activeY-cy)/54,0.0f,1.0f)));
     }
@@ -1376,8 +1379,8 @@ void controllerPane(Canvas& c, const Model& m) {
     const bool focused=m.settingsContent&&m.settingsRow==shortcutRow;
     rowFrame(c,m,rowsX,y,rowsW,h,focused);
     const char* help=m.shortcutRecording==1?"Release every button\xE2\x80\xA6":m.shortcutRecording==2?"Now hold the new buttons together, then let go of all of them.":
-        *m.shortcutNote?m.shortcutNote:circleConfirm?"Hold these together during a game to end the session. CIRCLE records new buttons, TRIANGLE restores the default.":
-        "Hold these together during a game to end the session. CROSS records new buttons, TRIANGLE restores the default.";
+        *m.shortcutNote?m.shortcutNote:circleConfirm?"Hold together in a game to end it. CIRCLE records new buttons, TRIANGLE resets.":
+        "Hold together in a game to end it. CROSS records new buttons, TRIANGLE resets.";
     rowText(c,rowsX,y,h,"End session shortcut",help,m.shortcutRecording?coral:muted,false,face,760);
     constexpr std::pair<unsigned,const char*> names[]={{0x0400,"L1"},{0x0100,"L2"},{0x0002,"L3"},{0x0800,"R1"},{0x0200,"R2"},{0x0004,"R3"},
         {0x4000,"Cross"},{0x2000,"Circle"},{0x8000,"Square"},{0x1000,"Triangle"},{0x0010,"Up"},{0x0040,"Down"},{0x0080,"Left"},{0x0020,"Right"},
