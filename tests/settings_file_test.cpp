@@ -299,12 +299,14 @@ int main() {
             assertCorrupt(path,bytes);
         }
 
-    for(const char* name:{"","EU-WEST","NP-FRK-06","us_east"}) {
+    // NVIDIA's serverInfo names regions for display ("Northern California (USA)", PS4 v00.05): any
+    // printable name with single spaces between words. A name only picks an entry from that list.
+    for(const char* name:{"","EU-WEST","NP-FRK-06","us_east","EU WEST","Northern California (USA)"}) {
         auto preferred=custom;
         std::snprintf(preferred.region,sizeof(preferred.region),"%s",name);
         assertRoundtrip(path,preferred);
     }
-    for(const char* name:{"https://example.com/","EU WEST","../west"}) {
+    for(const char* name:{" EU WEST","EU WEST ","EU  WEST","EU\tWEST"}) {
         auto bytes=v5;
         std::memcpy(bytes.data()+68,name,std::strlen(name));sign(bytes);assertCorrupt(path,bytes);
         auto invalid=custom;std::snprintf(invalid.region,sizeof(invalid.region),"%s",name);

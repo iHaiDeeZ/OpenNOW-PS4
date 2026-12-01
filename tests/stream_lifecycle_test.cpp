@@ -409,7 +409,8 @@ int main() {
     for (bool audioBundle : {false, true}) {
         std::strcpy(launch.signaling, "wss://signaling.example/nvst/sign_in?discard=1");
         assert(stream.start(launch, "test"));
-        assert(connectedUrl == "wss://signaling.example/nvst/sign_in?peer_id=opennow-test&version=2&peer_role=1&pairing_id=session-test");
+        // GeForce NOW's v3 signaling contract (PS4 v00.04, as desktop OpenNOW since 2026-11-03).
+        assert(connectedUrl == "wss://signaling.example/nvst/sign_in?peer_id=opennow-test&version=3.0&peer_role=1&pairing_id=session-test");
         outbound.clear();
         auto offer = std::string(answer);
         if (audioBundle) offer.replace(offer.find("BUNDLE video audio"), 18, "BUNDLE audio video");
@@ -751,18 +752,20 @@ int main() {
     {
         auto encoded=session();std::strcpy(encoded.id,"seat&other=1 /%");
         assert(stream.start(encoded,"device&name=1"));
-        assert(connectedUrl=="wss://signaling.example/nvst/sign_in?peer_id=opennow-device%26name%3D1&version=2&peer_role=1&pairing_id=seat%26other%3D1%20%2F%25");
+        assert(connectedUrl=="wss://signaling.example/nvst/sign_in?peer_id=opennow-device%26name%3D1&version=3.0&peer_role=1&pairing_id=seat%26other%3D1%20%2F%25");
         stream.stop();clean();
     }
     {
         outbound.clear();assert(stream.start(session(),"test"));
         auto* root=cJSON_Parse(outbound.front().c_str());auto* info=cJSON_GetObjectItemCaseSensitive(root,"peer_info");
-        assert(cJSON_GetArraySize(info)==8);
+        // v3 peer_info (PS4 v00.04): peer_role 1, version 3, signalingVersion "3.0".
+        assert(cJSON_GetArraySize(info)==9);
         assert(!std::strcmp(cJSON_GetObjectItemCaseSensitive(info,"browser")->valuestring,"Chrome"));
-        assert(!std::strcmp(cJSON_GetObjectItemCaseSensitive(info,"browserVersion")->valuestring,"131"));
+        assert(!std::strcmp(cJSON_GetObjectItemCaseSensitive(info,"browserVersion")->valuestring,"131.0.0.0"));
         assert(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(info,"connected")));
-        assert(cJSON_GetObjectItemCaseSensitive(info,"peerRole")->valueint==0);
-        assert(cJSON_GetObjectItemCaseSensitive(info,"version")->valueint==2);
+        assert(cJSON_GetObjectItemCaseSensitive(info,"peer_role")->valueint==1&&!cJSON_GetObjectItemCaseSensitive(info,"peerRole"));
+        assert(cJSON_GetObjectItemCaseSensitive(info,"version")->valueint==3);
+        assert(!std::strcmp(cJSON_GetObjectItemCaseSensitive(info,"signalingVersion")->valuestring,"3.0"));
         assert(!std::strcmp(cJSON_GetObjectItemCaseSensitive(info,"resolution")->valuestring,"1920x1080"));
         cJSON_Delete(root);
         stream.tick(1000000);outbound.clear();incoming=R"({"hb":0})";stream.tick(1000001);

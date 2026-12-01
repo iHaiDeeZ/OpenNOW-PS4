@@ -172,6 +172,9 @@ bool scenarios(ps5::demo::Canvas& canvas) noexcept {
     assert(current()==Screen::catalogEmpty);
     press(PS5_PAD_BUTTON_CROSS);
     assert(section==Section::browse&&current()==Screen::grid&&command.load()==0);
+    // The Recent tab (PS4 v00.13) sits between Library and Store.
+    press(PS5_PAD_BUTTON_L1);
+    assert(section==Section::recent);
     press(PS5_PAD_BUTTON_L1);
     assert(section==Section::library&&current()==Screen::catalogEmpty);
 
@@ -207,6 +210,8 @@ bool scenarios(ps5::demo::Canvas& canvas) noexcept {
         assert(take(request)==12&&request.index==0);
     }
 
+    press(PS5_PAD_BUTTON_R1);
+    assert(section==Section::recent);   // (Library, Recent, Store, Settings)
     press(PS5_PAD_BUTTON_R1);
     assert(section==Section::browse&&browsers[1].focus==0&&browsers[0].focus==0&&current()==Screen::grid);
     for(unsigned i=0;i<13;++i)press(PS5_PAD_BUTTON_RIGHT);
@@ -265,6 +270,8 @@ bool scenarios(ps5::demo::Canvas& canvas) noexcept {
         assert(browsers[1].focus==9&&!std::strcmp(publishedCloud.games[browsers[1].focus].id,"13"));
     }
 
+    press(PS5_PAD_BUTTON_L1);
+    assert(section==Section::recent);
     press(PS5_PAD_BUTTON_L1);
     assert(section==Section::library&&browsers[0].focus==0);
     press(PS5_PAD_BUTTON_RIGHT);press(PS5_PAD_BUTTON_RIGHT);

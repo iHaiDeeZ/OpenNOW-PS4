@@ -6,7 +6,8 @@
 int main(){
  using opennow::video::CompressedQueue;
  CompressedQueue q;
- assert(!q.open(9,32,64));assert(!q.open(8,SIZE_MAX,1));
+ // Up to 32 entries since PS4 v00.17 (the PS4 opens 16: an 8-entry queue overflowed at 60 fps).
+ assert(!q.open(33,32,64));assert(q.open(32,32,64));assert(!q.open(8,SIZE_MAX,1));
  assert(q.open(8,32,64));
  const std::uint8_t idr[]={0,0,1,38,1,0xbb},pred[]={0,0,1,2,1,0xaa};
  opennow::video::Recovery recovery;

@@ -51,16 +51,20 @@ extern "C" CURLcode curl_easy_getinfo(CURL*,CURLINFO info,...) {
 #endif
 int main() {
     opennow::Http http;assert(http.ready());
-    const char* ua="GFN-PC/30.0 (Windows NT 10.0) BifrostClientSDK/4.9 (38495286)";
+    // CloudMatch (/v2/) calls present as GeForce NOW's web client (PS4 v00.06): CloudMatch picks the
+    // streamer from these headers, and the native identity gets a classic RTSP rig that never sends a
+    // WebRTC offer (OpenNOW-Switch #48 made the same change).
+    const char* browser="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
     reset();auto result=opennow::Http::request(&http,"PUT","https://test.geforcenow.com/v2/session/test","{\"action\":2}","synthetic-token","synthetic-device");
     assert(!result.error);
     assert(strings[CURLOPT_CUSTOMREQUEST]=="PUT"&&strings[CURLOPT_POSTFIELDS]=="{\"action\":2}"&&bodyLength==12);
     assert(headers["Content-Type"]=="text/plain");
     assert(headers["Authorization"]=="GFNJWT synthetic-token");
     assert(headers["nv-client-id"]=="ec7e38d4-03af-4b58-b131-cfb0495903ab");
-    assert(headers["nv-client-version"]=="2.0.87.131");
+    assert(headers["nv-client-version"]=="2.0.89.154");
+    assert(headers["nv-client-type"]=="BROWSER"&&headers["nv-client-streamer"]=="WEBRTC"&&headers["nv-browser-type"]=="CHROME");
     assert(headers["nv-device-os"]=="WINDOWS"&&headers["nv-device-type"]=="DESKTOP");
-    assert(headers["x-device-id"]=="synthetic-device"&&headers["x-nv-client-identity"]==ua&&strings[CURLOPT_USERAGENT]==ua);
+    assert(headers["x-device-id"]=="synthetic-device"&&!headers.count("x-nv-client-identity")&&strings[CURLOPT_USERAGENT]==browser);
     reset();result=opennow::Http::request(&http,"POST","https://test.geforcenow.com/v2/nettestsession","{}","synthetic-token","synthetic-device");
     assert(!result.error&&headers["Content-Type"]=="application/json");
     reset();result=opennow::Http::request(&http,"POST","https://games.geforce.com/graphql","{}","synthetic-token","synthetic-device");

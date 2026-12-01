@@ -56,7 +56,8 @@ static void requestParityTests() {
   auto* body=cJSON_Parse(mock.body.c_str());const auto* data=cJSON_GetObjectItemCaseSensitive(body,"sessionRequestData");assert(data);
   assert(cJSON_GetObjectItemCaseSensitive(data,"appId")->valueint==42&&!cJSON_GetObjectItemCaseSensitive(data,"cmsId"));
   assert(!std::strcmp(cJSON_GetObjectItemCaseSensitive(data,"internalTitle")->valuestring,"Fixture Game"));
-  assert(!std::strcmp(cJSON_GetObjectItemCaseSensitive(data,"clientPlatformName")->valuestring,"Windows"));
+  // GeForce NOW's web-client contract (PS4 v00.06): CloudMatch only gives WebRTC rigs to it.
+  assert(!std::strcmp(cJSON_GetObjectItemCaseSensitive(data,"clientPlatformName")->valuestring,"browser"));
   assert(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(data,"partnerCustomData"))&&cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(data,"accountLinked")));
   assert(cJSON_GetObjectItemCaseSensitive(data,"preferredController")->valueint==2&&cJSON_GetObjectItemCaseSensitive(data,"clientTimezoneOffset")->valueint==0);
   assert(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(data,"clientRequestMonitorSettings"),0),"dpi")->valueint==96);
@@ -65,7 +66,7 @@ static void requestParityTests() {
   assert(cJSON_GetObjectItemCaseSensitive(dlss,"srScale")->valueint==100&&!cJSON_GetObjectItemCaseSensitive(dlss,"fgMultiplier"));
   std::string subSession;const cJSON* entry;cJSON_ArrayForEach(entry,cJSON_GetObjectItemCaseSensitive(data,"metaData"))if(!std::strcmp(cJSON_GetObjectItemCaseSensitive(entry,"key")->valuestring,"SubSessionId"))subSession=cJSON_GetObjectItemCaseSensitive(entry,"value")->valuestring;
   assert(subSession.size()==36&&subSession[14]=='4'&&std::strchr("89ab",subSession[19])&&subSession!=previous&&subSession!="fixture-device");previous=subSession;
-  cJSON_Delete(body);assert(mock.netBody.find("\"clientPlatformName\":\"GFN-PC\"")!=std::string::npos);assert(client.stop("fixture-jwt","fixture-device"));
+  cJSON_Delete(body);assert(mock.netBody.find("\"clientPlatformName\":\"browser\"")!=std::string::npos);assert(client.stop("fixture-jwt","fixture-device"));
  }
  for(const char* features:{R"([{"key":"IN_GAME_SETTINGS_PERSISTENCE_ENABLED","value":true}])",R"({"key":"IN_GAME_SETTINGS_PERSISTENCE_ENABLED","value":"TRUE"})",R"([{"key":"IN_GAME_SETTINGS_PERSISTENCE_ENABLED","value":false}])",R"([{"key":"OTHER","value":true}])"}) {
   const bool supported=(std::strstr(features,"true")&&!std::strstr(features,"OTHER"))||std::strstr(features,"TRUE");
@@ -333,7 +334,11 @@ static void regionTests() {
  assert(client.refreshRegions("fixture-jwt","fixture-device"));
  assert(!std::strcmp(client.network().endpoint,"https://test.geforcenow.com/"));
  assert(client.view().state==CloudState::catalog&&!*client.network().error);
- assert(!client.selectRegion("https://east.geforcenow.com/")&&!client.selectRegion("../west"));
+ // Region names are display names since PS4 v00.05 ("Northern California (USA)"), matched against
+ // NVIDIA's own list and never used as URLs: a URL-looking one finds no region and sets no endpoint.
+ assert(!client.selectRegion(" east")&&!client.selectRegion("east ")&&!client.selectRegion("ea  st")&&!client.selectRegion("east\tbad"));
+ assert(client.selectRegion("https://evil.example/")&&!client.refreshRegions("fixture-jwt","fixture-device")&&!*client.network().endpoint);
+ assert(client.selectRegion(""));assert(client.refreshRegions("fixture-jwt","fixture-device"));
  assert(client.selectRegion("east"));mock.rejectTrust=true;
  assert(!client.refreshRegions("fixture-jwt","fixture-device")&&!*client.network().endpoint);
  mock.rejectTrust=false;assert(client.selectRegion(""));assert(client.refreshRegions("fixture-jwt","fixture-device"));
@@ -367,8 +372,10 @@ static void regionTests() {
   Mock recovery;recovery.serverInfo=mock.serverInfo;
   Cloud resumed(request,&recovery,trust);resumed.load("fixture-jwt","fixture-device");
   assert(resumed.selectRegion("east"));
-  // Even an inconclusive global check must not override the next allocation's preference.
-  assert(resumed.recover("fixture-jwt","fixture-device",1,StreamSettings{})==RecoveryResult::failed);
+  // Even an inconclusive global check must not override the next allocation's preference. Since PS4
+  // v00.05 the check skips region entries it can't use (NVIDIA's serverInfo lists some) instead of
+  // failing, so here it finds nothing.
+  assert(resumed.recover("fixture-jwt","fixture-device",1,StreamSettings{})==RecoveryResult::none);
   recovery.serverInfo=R"({"requestStatus":{"statusCode":1},"metaData":[{"key":"gfn-regions","value":"west,east"},{"key":"west","value":"https://west.geforcenow.com/"},{"key":"east","value":"https://east.geforcenow.com/"}]})";
   assert(resumed.recover("fixture-jwt","fixture-device",2,StreamSettings{})==RecoveryResult::none);
   resumed.launch("fixture-jwt","fixture-device",3);
