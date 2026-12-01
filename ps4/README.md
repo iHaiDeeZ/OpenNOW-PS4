@@ -10,7 +10,7 @@ The PS4 build of [OpenNOW PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5): 
 [ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) runtime (OpenOrbis C library, clang 21, libc++ 21), packaged
 as a fake-signed PKG for GoldHEN. Title ID `ONOW00001`; data in `/data/opennow` on the console.
 
-## Status (v01.00)
+## Status (v01.01)
 
 **The screen:** the PS4's GPU draws it (`src/stream/ps4_gpu_presenter.cpp`): ps4-kit's Mesa RADV and its
 VideoOut swapchain. The shaders (`ps4/shaders/`) read each video picture where it lies (Videodec2 decodes
@@ -21,13 +21,19 @@ launch PS4 at 1080p60: 0.2 ms of CPU and 1.4 ms of GPU a frame. If Vulkan doesn'
 mode (the kit's RADV knows the base PS4 GPU only), the CPU draws the screen into linear VideoOut buffers
 as before.
 
+**Closing the app and rest mode:** once anything has used the GPU (Videodec2 decodes with GPU compute),
+the system suspends the app only at its next `sceGnmSubmitDone`; without one it ends the app as a crash
+(0xa0d0c00a). ps4-kit's RADV calls it after its flips, and both screen loops call it after each flip and
+while they wait (`ps4gpu::submitDone()`, at most every 4 ms).
+
 **Video** is decoded one of two ways (Settings > Streaming > Decoding):
 
 - **Hardware**: the PS4's video decoder through `libSceVideodec2`, up to 1080p60 (H.264, and HEVC on a
   Pro in NEO mode). Above 720p at 50 fps it runs pipelined (depth 2). If it can't open or fails
   mid-stream, FFmpeg takes over and the stream says so ("Hardware decoder unavailable").
-- **Software**: FFmpeg on the Jaguar cores (H.264): up to 1080p60 while the GPU draws the screen (5 frame
-  threads above 1080p30-sized work), else up to 1080p30 or 720p60.
+- **Software**: FFmpeg on the Jaguar cores (H.264): up to 1080p60 while the GPU draws the screen, and on a
+  Pro in NEO mode (2.13 GHz cores; the CPU draws there) as a test (5 frame threads above 1080p30-sized
+  work); else up to 1080p30 or 720p60.
 
 HDR and 4K aren't available. A session resumed from another device with such a profile isn't played:
 the app says why and leaves it running. USB keyboards and mice (libSceKeyboard, libSceMouse) and the PS4's
@@ -50,7 +56,7 @@ statistics (`live-video.status`: decode, conversion, presenter and GPU times).
 
 ```
 ps4/build-deps.sh                     # mbedTLS, libsrtp2, usrsctp, Opus -> ~/onow-build/deps
-OPENNOW_VERSION=01.00 ps4/build.sh    # -> out/OpenNOW-PS4-v01.00.pkg
+OPENNOW_VERSION=01.01 ps4/build.sh    # -> out/OpenNOW-PS4-v01.01.pkg
 ```
 
 ps4-kit must have its Mesa built (`gpu/build-mesa.sh`) and glslangValidator in
